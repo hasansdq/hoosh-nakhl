@@ -22,7 +22,7 @@ import "server-only";
 
 /** Valid storage key — one flat directory, UUID filename, fixed extensions. */
 export const FS_UPLOAD_KEY_RE =
-  /^(food|avatar|general)-[0-9a-f-]{36}\.(webp|jpg|png|gif|avif)$/i;
+  /^(food|avatar|general|student-card)-[0-9a-f-]{36}\.(webp|jpg|png|gif|avif)$/i;
 
 const CONTENT_TYPE_BY_EXT: Record<string, string> = {
   webp: "image/webp",
