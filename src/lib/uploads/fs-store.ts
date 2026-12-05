@@ -15,7 +15,7 @@ import "server-only";
  * specific is evaluated at import time, and none of these code paths ever
  * execute on workerd (the storage selector in ./index.ts picks R2 there).
  *
- * Keys follow the exact R2 naming scheme (`food|avatar|general-<uuid>.<ext>`)
+ * Keys follow the exact R2 naming scheme (`food|avatar|general|student-card-<uuid>.<ext>`)
  * and are validated against a strict regex before touching the filesystem,
  * so path traversal is impossible by construction.
  */
