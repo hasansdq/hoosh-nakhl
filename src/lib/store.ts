@@ -18,6 +18,8 @@ export interface AppUser {
   gender: string | null;
   avatarUrl: string | null;
   dietaryPrefs: DietaryPrefs | null;
+  /** کد اشتراک دانشجویی ۸ رقمی — فقط پس از تایید احراز هویت دانشجویی مقدار می‌گیرد */
+  studentCode: string | null;
   createdAt: string;
 }
 

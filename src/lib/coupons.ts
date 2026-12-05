@@ -14,6 +14,7 @@ export interface CouponCheck {
     value: number;
     minOrder: number;
     maxDiscount: number | null;
+    studentOnly: boolean;
   };
   discount: number; // computed for given subtotal
   label?: string; // human-readable discount label
@@ -78,6 +79,22 @@ export async function checkCoupon(
     };
   }
 
+  // student-only coupons (کد تخفیف ویژه دانشجویان): the customer must hold a
+  // minted student subscription code — i.e. an approved student account
+  if (coupon.studentOnly) {
+    const user = await db.user.findUnique({
+      where: { id: userId },
+      select: { studentCode: true },
+    });
+    if (!user?.studentCode) {
+      return {
+        valid: false,
+        reason: "این کد تخفیف فقط برای حساب‌های دانشجویی فعال است — از بخش «اشتراک دانشجویی» در پروفایل، دانشجویی خود را احراز کنید",
+        discount: 0,
+      };
+    }
+  }
+
   // per-user usage check (only successful/paid usages count)
   if (coupon.perUserLimit > 0) {
     const usedByUser = await db.order.count({
@@ -110,6 +127,7 @@ export async function checkCoupon(
       value: coupon.value,
       minOrder: coupon.minOrder,
       maxDiscount: coupon.maxDiscount,
+      studentOnly: coupon.studentOnly,
     },
     discount,
     label:

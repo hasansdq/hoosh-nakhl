@@ -45,13 +45,29 @@ export const UPLOAD_URL_PREFIX = "/f/";
 
 export interface UploadResult {
   success: boolean;
+  /** DB row id of the created Upload record (needed by private-serving routes). */
+  uploadId?: string;
   url?: string;
   filename?: string;
   size?: number;
   error?: string;
 }
 
-export type ImageKind = "food" | "avatar" | "general";
+export type ImageKind = "food" | "avatar" | "general" | "student-card";
+
+/**
+ * Storage-key shape of student-card uploads. This kind is PRIVATE (identity
+ * documents): it is deliberately absent from the public /f route's key
+ * allow-list and is served only by the authenticated route
+ * /api/student-cards/[uploadId] (file owner or reviewing admin).
+ */
+export const STUDENT_CARD_KEY_RE =
+  /^student-card-[0-9a-f-]{36}\.(webp|jpg|png|gif|avif)$/i;
+
+/** True when a stored filename belongs to a private student-card upload. */
+export function isStudentCardKey(filename: string): boolean {
+  return STUDENT_CARD_KEY_RE.test(filename);
+}
 
 // ---------------------------------------------------------------------------
 // Storage backend selection
@@ -128,7 +144,11 @@ export async function saveImageUpload(
       await storage.bucket.put(key, bytes, {
         httpMetadata: {
           contentType: file.type,
-          cacheControl: "public, max-age=31536000, immutable",
+          // student cards are private documents — never advertise public caching
+          cacheControl:
+            kind === "student-card"
+              ? "private, no-store"
+              : "public, max-age=31536000, immutable",
         },
       });
     } else {
@@ -136,7 +156,7 @@ export async function saveImageUpload(
     }
 
     const url = `${UPLOAD_URL_PREFIX}${key}`;
-    await db.upload.create({
+    const record = await db.upload.create({
       data: {
         filename: key,
         url,
@@ -146,7 +166,13 @@ export async function saveImageUpload(
       },
     });
 
-    return { success: true, url, filename: key, size: bytes.byteLength };
+    return {
+      success: true,
+      uploadId: record.id,
+      url,
+      filename: key,
+      size: bytes.byteLength,
+    };
   } catch (e) {
     return {
       success: false,

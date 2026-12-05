@@ -16,6 +16,7 @@ export type AdminTab =
   | "content"
   | "orders"
   | "users"
+  | "students"
   | "coupons"
   | "reviews"
   | "settings"

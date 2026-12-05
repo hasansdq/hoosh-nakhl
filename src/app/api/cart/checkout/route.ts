@@ -131,6 +131,10 @@ export async function POST(req: NextRequest) {
     }
 
     // ---- create order (PENDING_PAYMENT) with items + status log ----
+    // D1 (local Miniflare + Cloudflare) has no interactive transactions, and
+    // Prisma runs nested writes inside one — so create sequentially instead
+    // (the established D1 pattern in this codebase), with a compensating
+    // order-delete on partial failure (cascades items + status logs).
     const order = await db.order.create({
       data: {
         orderNumber: genOrderNumber(),
@@ -149,24 +153,31 @@ export async function POST(req: NextRequest) {
         couponCode: appliedCouponCode,
         total: pricing.total,
         paymentStatus: "PENDING",
-        items: {
-          create: items.map((i) => ({
-            menuItemId: i.menuItemId,
-            name: i.name,
-            unitPrice: i.unitPrice,
-            quantity: i.quantity,
-            lineTotal: i.lineTotal,
-          })),
-        },
-        statusLogs: {
-          create: {
-            status: "PENDING_PAYMENT",
-            note: "سفارش از سبد خرید ثبت شد",
-          },
-        },
       },
-      include: { items: true },
     });
+    try {
+      const inserted = await db.orderItem.createMany({
+        data: items.map((i) => ({
+          orderId: order.id,
+          menuItemId: i.menuItemId,
+          name: i.name,
+          unitPrice: i.unitPrice,
+          quantity: i.quantity,
+          lineTotal: i.lineTotal,
+        })),
+      });
+      if (inserted.count !== items.length) throw new Error("ثبت ناقص اقلام سفارش");
+      await db.orderStatusLog.create({
+        data: {
+          orderId: order.id,
+          status: "PENDING_PAYMENT",
+          note: "سفارش از سبد خرید ثبت شد",
+        },
+      });
+    } catch (e) {
+      await db.order.delete({ where: { id: order.id } }).catch(() => {});
+      throw e;
+    }
 
     // ---- request payment (mirrors /api/payment/request) — callback points at
     // the public origin (X-Forwarded-Proto/Host) so ZarinPal returns the

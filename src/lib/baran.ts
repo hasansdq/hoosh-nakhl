@@ -670,32 +670,48 @@ export async function handleGetOrders(req: NextRequest): Promise<NextResponse> {
     });
 
     // ---- تخصیص پایدار شمارهٔ فاکتور و شناسهٔ مشتری (تنها بار اول) ----
-    // One transaction and one identity per user, even with multiple orders.
-    // Failed allocation aborts the response; no fabricated customer ID is sent.
-    await db.$transaction(async (tx) => {
+    // One identity per user, even with multiple orders. Failed allocation
+    // aborts the response; no fabricated customer ID is sent.
+    // D1 (local Miniflare + Cloudflare) has no interactive transactions — the
+    // allocations run as guarded sequential updates (`baranFactorNumber: null`
+    // in the WHERE keeps them exactly-once on retry), the established D1
+    // pattern in this codebase.
+    {
       const customerIds = new Map<string, number>();
       for (const o of orders) {
-        const persisted = await tx.order.findUniqueOrThrow({ where: { id: o.id } });
-        if (persisted.baranFactorNumber == null) {
-          const max = await tx.order.aggregate({ _max: { baranFactorNumber: true } });
+        if (o.baranFactorNumber == null) {
+          const max = await db.order.aggregate({ _max: { baranFactorNumber: true } });
           const next = Math.max(max._max.baranFactorNumber ?? FACTOR_NUMBER_BASE, FACTOR_NUMBER_BASE) + 1;
-          await tx.order.updateMany({ where: { id: o.id, baranFactorNumber: null }, data: { baranFactorNumber: next } });
+          const res = await db.order.updateMany({
+            where: { id: o.id, baranFactorNumber: null },
+            data: { baranFactorNumber: next },
+          });
+          if (res.count > 0) {
+            o.baranFactorNumber = next;
+          } else {
+            o.baranFactorNumber = (await db.order.findUniqueOrThrow({ where: { id: o.id } })).baranFactorNumber;
+          }
         }
-        o.baranFactorNumber = (await tx.order.findUniqueOrThrow({ where: { id: o.id } })).baranFactorNumber;
+        if (o.baranFactorNumber == null) throw new Error("Factor number allocation failed");
         if (!customerIds.has(o.user.id)) {
-          let u = await tx.user.findUniqueOrThrow({ where: { id: o.user.id } });
+          let u = await db.user.findUniqueOrThrow({ where: { id: o.user.id } });
           if (u.baranCustomerId == null) {
-            const max = await tx.user.aggregate({ _max: { baranCustomerId: true } });
+            const max = await db.user.aggregate({ _max: { baranCustomerId: true } });
             const next = Math.max(max._max.baranCustomerId ?? CUSTOMER_ID_BASE, CUSTOMER_ID_BASE) + 1;
-            await tx.user.updateMany({ where: { id: u.id, baranCustomerId: null }, data: { baranCustomerId: next } });
-            u = await tx.user.findUniqueOrThrow({ where: { id: u.id } });
+            const res = await db.user.updateMany({
+              where: { id: u.id, baranCustomerId: null },
+              data: { baranCustomerId: next },
+            });
+            if (res.count > 0) {
+              u = await db.user.findUniqueOrThrow({ where: { id: u.id } });
+            }
           }
           if (u.baranCustomerId == null) throw new Error("Customer ID allocation failed");
           customerIds.set(u.id, u.baranCustomerId);
         }
         o.user.baranCustomerId = customerIds.get(o.user.id)!;
       }
-    });
+    }
 
     const models: BaranOrderModel[] = orders
       .filter((o) => (o.baranFactorNumber ?? 0) > 0)

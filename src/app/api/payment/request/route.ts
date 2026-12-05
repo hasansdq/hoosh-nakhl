@@ -177,6 +177,10 @@ export async function POST(req: NextRequest) {
     }
 
     // create order
+    // D1 (local Miniflare + Cloudflare) has no interactive transactions, and
+    // Prisma runs nested writes inside one — create sequentially instead (the
+    // established D1 pattern here), with a compensating order-delete on
+    // partial failure (cascades items + status logs).
     const order = await db.order.create({
       data: {
         orderNumber: genOrderNumber(),
@@ -197,22 +201,33 @@ export async function POST(req: NextRequest) {
         couponCode: appliedCouponCode,
         total: pricing.total,
         paymentStatus: "PENDING",
-        items: {
-          create: items.map((i) => ({
-            menuItemId: i.menuItemId,
-            name: i.name,
-            unitPrice: i.unitPrice,
-            quantity: i.quantity,
-            lineTotal: i.lineTotal,
-          })),
-        },
-        statusLogs: {
-          create: {
-            status: "PENDING_PAYMENT",
-            note: "سفارش ایجاد شد — در انتظار پرداخت",
-          },
-        },
       },
+    });
+    try {
+      const inserted = await db.orderItem.createMany({
+        data: items.map((i) => ({
+          orderId: order.id,
+          menuItemId: i.menuItemId,
+          name: i.name,
+          unitPrice: i.unitPrice,
+          quantity: i.quantity,
+          lineTotal: i.lineTotal,
+        })),
+      });
+      if (inserted.count !== items.length) throw new Error("ثبت ناقص اقلام سفارش");
+      await db.orderStatusLog.create({
+        data: {
+          orderId: order.id,
+          status: "PENDING_PAYMENT",
+          note: "سفارش ایجاد شد — در انتظار پرداخت",
+        },
+      });
+    } catch (e) {
+      await db.order.delete({ where: { id: order.id } }).catch(() => {});
+      throw e;
+    }
+    const orderWithItems = await db.order.findUniqueOrThrow({
+      where: { id: order.id },
       include: { items: true },
     });
 
@@ -250,8 +265,8 @@ export async function POST(req: NextRequest) {
     // chat: "در انتظار پرداخت" card right after the invoice — if the gateway is
     // abandoned, this is what the customer sees on return (with retry + edit)
     await notifyChatPaymentPending({
-      ...order,
-      items: order.items.map((i) => ({ name: i.name, quantity: i.quantity })),
+      ...orderWithItems,
+      items: orderWithItems.items.map((i) => ({ name: i.name, quantity: i.quantity })),
       statusLogs: [{ status: "PENDING_PAYMENT", createdAt: new Date() }],
     });
 

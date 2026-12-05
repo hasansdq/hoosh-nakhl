@@ -21,6 +21,7 @@ import { ContentManager } from "./ContentManager";
 import { ToolsManager } from "./ToolsManager";
 import { BaranManager } from "./BaranManager";
 import { UploadsManager, AuditLogView } from "./UploadsAudit";
+import { StudentVerificationsManager } from "./StudentVerificationsManager";
 import { AdminSearchPalette, type AdminSearchSelection } from "./AdminSearchPalette";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ import {
   Wrench,
   UploadCloud,
   ScrollText,
+  GraduationCap,
   Loader2,
   LogOut,
   ExternalLink,
@@ -55,6 +57,7 @@ const TABS: { key: AdminTab; label: string }[] = [
   { key: "content", label: "محتوای سایت" },
   { key: "orders", label: "سفارش‌ها" },
   { key: "users", label: "کاربران" },
+  { key: "students", label: "اشتراک‌های دانشجویی" },
   { key: "coupons", label: "کدهای تخفیف" },
   { key: "reviews", label: "نظرات" },
   { key: "settings", label: "تنظیمات" },
@@ -71,6 +74,7 @@ const TAB_ICONS: Record<AdminTab, React.ElementType> = {
   content: Wand2,
   orders: ShoppingBag,
   users: Users,
+  students: GraduationCap,
   coupons: Ticket,
   reviews: Star,
   settings: Settings,
@@ -83,6 +87,7 @@ const TAB_ICONS: Record<AdminTab, React.ElementType> = {
 interface LiveStats {
   newPaidOrders: number;
   pendingReviews: number;
+  pendingStudentRequests: number;
 }
 
 // ---- real-time push payloads (notify-service on :3003 via Caddy XTransformPort) ----
@@ -102,6 +107,10 @@ interface StatusChangedPayload {
   orderNumber?: string;
   from?: string;
   to?: string;
+}
+interface StudentRequestPayload {
+  userName?: string;
+  studentNumber?: string;
 }
 
 const STATUS_LABELS_FA: Record<string, string> = {
@@ -129,7 +138,7 @@ function refreshOrdersListIfVisible() {
 export function AdminPanel() {
   const { admin, checked, checkAuth, tab, setTab, logout } = useAdminStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [live, setLive] = useState<LiveStats>({ newPaidOrders: 0, pendingReviews: 0 });
+  const [live, setLive] = useState<LiveStats>({ newPaidOrders: 0, pendingReviews: 0, pendingStudentRequests: 0 });
   const [socketConnected, setSocketConnected] = useState(false);
   const prevNewPaid = useRef(0);
   const firstPoll = useRef(true);
@@ -205,7 +214,8 @@ export function AdminPanel() {
       if (active && res.success && res.stats) {
         const newPaid = res.stats.newPaidOrders ?? 0;
         const pendingReviews = res.stats.pendingReviews ?? 0;
-        setLive({ newPaidOrders: newPaid, pendingReviews });
+        const pendingStudentRequests = res.stats.pendingStudentRequests ?? 0;
+        setLive({ newPaidOrders: newPaid, pendingReviews, pendingStudentRequests });
         if (
           !livePushRef.current &&
           !firstPoll.current &&
@@ -309,6 +319,14 @@ export function AdminPanel() {
         });
         pollRef.current?.();
         refreshOrdersListIfVisible();
+      });
+
+      s.on("student:request", (p: StudentRequestPayload) => {
+        if (!active) return;
+        toast(`🎓 درخواست اشتراک دانشجویی جدید: ${p?.userName ?? "کاربر"}`, {
+          description: p?.studentNumber ? `شماره دانشجویی: ${toPersianDigits(p.studentNumber)}` : "در انتظار بررسی کارشناس",
+        });
+        pollRef.current?.();
       });
     };
 
@@ -471,6 +489,11 @@ export function AdminPanel() {
                       {toPersianDigits(live.pendingReviews)}
                     </Badge>
                   )}
+                  {t.key === "students" && live.pendingStudentRequests > 0 && (
+                    <Badge className="mr-auto animate-pulse bg-amber-500 text-[10px] font-black text-white">
+                      {toPersianDigits(live.pendingStudentRequests)}
+                    </Badge>
+                  )}
                 </button>
               );
             })}
@@ -504,6 +527,12 @@ export function AdminPanel() {
             <UsersManager
               key={searchNav?.tab === "users" ? `users-${searchNav.nonce}` : "users"}
               initialFilter={searchNav?.tab === "users" ? searchNav.filter : undefined}
+            />
+          )}
+          {tab === "students" && (
+            <StudentVerificationsManager
+              key={searchNav?.tab === "students" ? `students-${searchNav.nonce}` : "students"}
+              initialFilter={searchNav?.tab === "students" ? searchNav.filter : undefined}
             />
           )}
           {tab === "coupons" && <CouponsManager />}

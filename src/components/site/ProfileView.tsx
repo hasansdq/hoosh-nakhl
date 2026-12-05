@@ -35,9 +35,11 @@ import {
   Leaf,
   Flame,
   Sparkles,
+  GraduationCap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatPhone, formatJalali, toPersianDigits, formatToman } from "@/lib/fa";
+import { StudentSubscription } from "./StudentSubscription";
 
 interface AddressRow {
   id: string;
@@ -250,6 +252,12 @@ export function ProfileView() {
               />
             </div>
             <div className="flex items-center gap-2">
+              {user.studentCode && (
+                <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400">
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  دانشجو
+                </Badge>
+              )}
               <Badge variant="secondary" className="gap-1">
                 <Check className="h-3.5 w-3.5 text-emerald-500" />
                 عضو نخل از {formatJalali(user.createdAt)}
@@ -266,8 +274,14 @@ export function ProfileView() {
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-xl font-extrabold">
+              <h2 className="flex flex-wrap items-center gap-2 text-xl font-extrabold">
                 {user.firstName ?? ""} {user.lastName ?? ""}
+                {user.studentCode && (
+                  <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400">
+                    <GraduationCap className="h-3.5 w-3.5" />
+                    حساب دانشجویی
+                  </Badge>
+                )}
               </h2>
               <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground" dir="ltr">
                 <Phone className="h-4 w-4" />
@@ -343,6 +357,11 @@ export function ProfileView() {
               <InfoRow icon={Calendar} label="تاریخ تولد" value={user.birthDate ? formatJalali(user.birthDate) : "ثبت نشده"} />
               <InfoRow icon={Mail} label="ایمیل" value={user.email ?? "ثبت نشده"} />
               <InfoRow
+                icon={GraduationCap}
+                label="کد اشتراک دانشجویی"
+                value={user.studentCode ? toPersianDigits(user.studentCode) : "—"}
+              />
+              <InfoRow
                 icon={User}
                 label="جنسیت"
                 value={user.gender === "MALE" ? "آقا" : user.gender === "FEMALE" ? "خانم" : user.gender === "OTHER" ? "سایر" : "ثبت نشده"}
@@ -351,6 +370,9 @@ export function ProfileView() {
           )}
         </CardContent>
       </Card>
+
+      {/* student subscription (اشتراک دانشجویی) */}
+      <StudentSubscription />
 
       {/* dietary preferences */}
       <Card className="mb-6 rounded-2xl">

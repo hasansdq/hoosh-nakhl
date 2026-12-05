@@ -52,7 +52,14 @@ const STRUCTURAL_CHANGES = {
   // columns the upgrade intentionally drops, per table:
   droppedColumns: {},
   // columns the upgrade ADDS, per table (checked for existence only):
-  addedColumns: { Category: ["dinnerOnly"], Order: ["customerPhone", "customerName"] },
+  addedColumns: {
+    Category: ["dinnerOnly"],
+    Order: ["customerPhone", "customerName"],
+    User: ["studentCode"],
+    Coupon: ["studentOnly"],
+    // 0010: private student-card pointer on verification rows (nullable)
+    StudentVerification: ["cardUploadId"],
+  },
 };
 
 // tables whose data must survive the upgrade bit-for-bit:

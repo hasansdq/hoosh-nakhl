@@ -27,34 +27,33 @@ export async function GET(req: NextRequest) {
       ? await zarinpalVerify(settings, { amountToman: attempt?.amountToman ?? order.total, authority })
       : { success: false, message: "پرداخت لغو شد یا ناموفق بود", refId: undefined, cardPan: undefined };
 
-    // The paid transition, status log, popularity and coupon usage are atomic.
-    // Only the request which wins this conditional transition runs side effects.
-    const updated = await db.$transaction(async tx => {
-      const changed = await tx.order.updateMany({
-        where: verify.success
-          ? { id: order.id, paymentStatus: { not: "PAID" } }
-          : { id: order.id, paymentAuthority: authority, paymentStatus: "PENDING" },
-        data: verify.success ? {
-          status: "PAID", paymentStatus: "PAID", paymentAuthority: authority,
-          paymentRef: verify.refId ? String(verify.refId) : null,
-          paymentCard: verify.cardPan ?? null, paidAt: new Date(), paymentError: null,
-        } : { status: "PAYMENT_FAILED", paymentStatus: "FAILED", paymentError: verify.message ?? "تأیید پرداخت ناموفق بود" },
-      });
-      if (!changed.count) return null;
-      await tx.orderStatusLog.create({ data: {
+    // The paid transition is a single conditional UPDATE — atomic on every
+    // backend (D1 included, which has no interactive transactions). Only the
+    // request that wins this gate runs the side effects below (sequential,
+    // the established D1 pattern): status log, popularity and coupon usage.
+    const changed = await db.order.updateMany({
+      where: verify.success
+        ? { id: order.id, paymentStatus: { not: "PAID" } }
+        : { id: order.id, paymentAuthority: authority, paymentStatus: "PENDING" },
+      data: verify.success ? {
+        status: "PAID", paymentStatus: "PAID", paymentAuthority: authority,
+        paymentRef: verify.refId ? String(verify.refId) : null,
+        paymentCard: verify.cardPan ?? null, paidAt: new Date(), paymentError: null,
+      } : { status: "PAYMENT_FAILED", paymentStatus: "FAILED", paymentError: verify.message ?? "تأیید پرداخت ناموفق بود" },
+    });
+    if (changed.count) {
+      await db.orderStatusLog.create({ data: {
         orderId: order.id, status: verify.success ? "PAID" : "PAYMENT_FAILED",
         note: verify.success ? `پرداخت تأیید شد — کد رهگیری ${verify.refId ?? "-"}` : verify.message ?? "خطای تأیید پرداخت",
       } });
       if (verify.success) {
-        const items = await tx.orderItem.findMany({ where: { orderId: order.id } });
+        const items = await db.orderItem.findMany({ where: { orderId: order.id } });
         for (const item of items) if (item.menuItemId) {
-          await tx.menuItem.updateMany({ where: { id: item.menuItemId }, data: { orderCount: { increment: item.quantity } } });
+          await db.menuItem.updateMany({ where: { id: item.menuItemId }, data: { orderCount: { increment: item.quantity } } });
         }
-        if (order.couponCode) await tx.coupon.updateMany({ where: { code: order.couponCode }, data: { usedCount: { increment: 1 } } });
+        if (order.couponCode) await db.coupon.updateMany({ where: { code: order.couponCode }, data: { usedCount: { increment: 1 } } });
       }
-      return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true, statusLogs: { orderBy: { createdAt: "asc" } } } });
-    });
-    if (updated) {
+      const updated = await db.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true, statusLogs: { orderBy: { createdAt: "asc" } } } });
       // Notification failure cannot undo or misreport an already recorded payment.
       const payload = { ...updated, items: updated.items.map(i => ({ name: i.name, quantity: i.quantity })) };
       await Promise.allSettled(verify.success ? [
