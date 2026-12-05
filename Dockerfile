@@ -77,9 +77,8 @@ FROM node:22-slim AS runner
 
 # ca-certificates: outbound HTTPS (ZarinPal / SMS / OpenRouter) through the
 # system trust store; node's built-in store covers most cases — belt & braces.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN test -s /etc/ssl/certs/ca-certificates.crt
 
 WORKDIR /app
 
