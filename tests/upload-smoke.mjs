@@ -116,3 +116,55 @@ assert.deepEqual(JSON.parse(stored.menu.gallery),gallery.urls);
 assert.equal(stored.user.avatarUrl,avatar.url);
 assert.equal(Number(stored.uploads.count),4);
 console.log('PASS: authenticated food/CMS/avatar/gallery uploads, /f/ bytes, gallery save, invalid input, and restart persistence');
+
+// Student Day: only the disposable CI app and its test volume.
+const second = randomBytes(32).toString('hex');
+const otherCookie = 'nakhl_session='+second;
+execFileSync('docker',['exec','-i',container,'node','--input-type=module'],{input:`
+const {createClient}=await import('@libsql/client');
+const db=createClient({url:'file:/app/data/nakhl.db'});
+await db.execute("INSERT INTO User(id,phone,updatedAt) VALUES ('ci-other','09990000001',CURRENT_TIMESTAMP)");
+await db.execute({sql:"INSERT INTO Session(id,token,userId,expiresAt) VALUES ('ci-other-s',?,'ci-other',?)",args:[${JSON.stringify(second)},new Date(Date.now()+3600000).toISOString()]});
+db.close();`});
+async function json(path,cookie,body,status=200) {
+  const r=await request(path,{headers:{cookie,'content-type':'application/json'},...(body ? {method:'POST',body:JSON.stringify(body)}:{})});
+  const data=await r.json();
+  assert.equal(r.status,status,path+' '+r.status+' '+(data.error??''));
+  return data;
+}
+const profile='/api/profile/student-verification';
+const review='/api/admin/student-verifications';
+const card='/api/profile/student-card';
+assert.equal((await request(card,{method:'POST',body:form()})).status,401);
+const {uploadId}=await upload(card,userCookie,form());
+assert.ok(uploadId);
+const privatePath='/api/student-cards/'+uploadId;
+for(const [cookie,expected] of [[userCookie,200],[adminCookie,200],[otherCookie,404],['',404]]) {
+  const r=await request(privatePath,{headers:{cookie}});
+  assert.equal(r.status,expected);
+  assert.match(r.headers.get('cache-control'),/private, no-store/);
+  if(expected===200) assert.deepEqual(Buffer.from(await r.arrayBuffer()),png);
+}
+const submission={firstName:'تست',lastName:'آزمایشی',nationalId:'۱۲۳۴۵۶۷۸۹۱',birthDate:'۱۳۸۲/۰۲/۱۲',studentNumber:'۴۰۲۰۰۱',cardUploadId:uploadId};
+await json(profile,otherCookie,submission,400);
+const first=await json(profile,userCookie,submission);
+assert.equal(first.status,'PENDING');
+assert.equal((await request(first.request.cardImage)).status,404);
+await json(profile,userCookie,submission,409);
+const action=(id,body,status)=>json(review+'/'+id,adminCookie,body,status);
+await action(first.request.id,{action:'REJECT'},400);
+await action(first.request.id,{action:'REJECT',reason:'تصویر ناخوانا'});
+assert.equal((await json(profile,userCookie)).request.rejectionReason,'تصویر ناخوانا');
+const next=await json(profile,userCookie,submission);
+const pending=await json(review+'?status=PENDING',adminCookie);
+assert.ok(pending.requests.some(v=>v.id===next.request.id && v.cardUploadId===uploadId));
+await json('/api/admin/coupons',adminCookie,{code:'CIDAY',title:'دانشجو',type:'PERCENT',value:20,studentOnly:true,isActive:true});
+const preview=cookie=>json('/api/cart/preview',cookie,{items:[{itemId:menuId,quantity:1}],deliveryMethod:'PICKUP',couponCode:'CIDAY'});
+assert.equal((await preview(userCookie)).couponValid,false);
+const approved=await action(next.request.id,{action:'APPROVE'});
+assert.match(approved.studentCode,/^[0-9]{8}$/);
+await action(next.request.id,{action:'REJECT',reason:'تصویر ناخوانا'},409);
+assert.equal((await json(profile,userCookie)).studentCode,approved.studentCode);
+assert.equal((await preview(userCookie)).discount,200);
+assert.equal((await preview(otherCookie)).couponValid,false);
+console.log('PASS: student upload, private reads, resubmission, review and discount eligibility');
