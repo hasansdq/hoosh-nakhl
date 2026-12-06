@@ -147,7 +147,7 @@ export async function getBestActiveCoupon(): Promise<{
 } | null> {
   const now = new Date();
   const coupons = await db.coupon.findMany({
-    where: { isActive: true, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+    where: { isActive: true, studentOnly: false, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
     orderBy: [{ type: "desc" }, { value: "desc" }],
   });
   if (coupons.length === 0) return null;

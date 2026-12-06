@@ -185,7 +185,7 @@ export async function saveImageUpload(
 export async function deleteUploadByUrl(url: string): Promise<boolean> {
   try {
     const key = keyFromUrl(url);
-    if (!key) return false;
+    if (!key || isStudentCardKey(key)) return false;
 
     const record = await db.upload.findFirst({ where: { url } });
     if (!record) return false;

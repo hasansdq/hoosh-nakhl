@@ -78,7 +78,7 @@ for (let d = 1; d <= 31; d++) JALALI_DAYS.push(d);
 /** Parse a canonical Jalali "1375/03/12" string into select values */
 function splitJalali(s: string): { y: string; m: string; d: string } {
   const [y = "", m = "", d = ""] = s.split("/");
-  return { y, m, d };
+  return { y, m: m ? String(Number(m)) : "", d: d ? String(Number(d)) : "" };
 }
 
 export function StudentSubscription() {
@@ -164,6 +164,7 @@ export function StudentSubscription() {
   };
 
   const submit = async () => {
+    if (uploading || submitting) return;
     if (!form.cardUploadId) {
       toast.error("تصویر کارت دانشجویی را آپلود کنید");
       return;
@@ -249,7 +250,7 @@ export function StudentSubscription() {
           <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
             این کد منحصربه‌فرد و غیرقابل ویرایش است — برای اعمال تخفیف‌های دانشجویی، به آن نیازی
-            نیست؛ کدهای تخفیف «ویژه دانشجویی» به‌صورت خودکار روی حساب شما اعمال می‌شوند.
+            نیست؛ کد تخفیف ویژه دانشجویان را جداگانه در سبد خرید وارد کنید.
           </p>
         </CardContent>
       </Card>
@@ -510,7 +511,7 @@ export function StudentSubscription() {
             </div>
 
             <div className="flex gap-2">
-              <Button onClick={submit} disabled={submitting} className="rounded-xl font-bold">
+              <Button onClick={submit} disabled={submitting || uploading} className="rounded-xl font-bold">
                 {submitting ? (
                   <>
                     <Loader2 className="ml-2 h-4 w-4 animate-spin" /> در حال ارسال...
