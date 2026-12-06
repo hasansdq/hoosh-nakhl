@@ -157,14 +157,37 @@ export async function chatCompletion(
   }
 
   try {
-    const res = await fetch(`${providerBaseUrl(settings)}/chat/completions`, {
+    const signal = AbortSignal.timeout((settings.requestTimeout || 60) * 1000);
+    const send = () => fetch(`${providerBaseUrl(settings)}/chat/completions`, {
       method: "POST",
       headers: headersFor(settings),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout((settings.requestTimeout || 60) * 1000),
+      signal,
     });
+    let res = await send();
+    let errBody = "";
+    // Only retry explicit parameter rejections; never retry an
+    // ambiguous transport failure or a request that might have succeeded.
+    for (let retries = 0; !res.ok; retries++) {
+      errBody = await res.text().catch(() => "");
+      if (res.status !== 400 || retries >= 3) break;
+      let error: { code?: string; param?: string; message?: string } | undefined;
+      try { error = JSON.parse(errBody)?.error; } catch { break; }
+      if (error?.param === "max_tokens" && error.code === "unsupported_parameter" &&
+          typeof error.message === "string" && /\bmax_completion_tokens\b/.test(error.message) &&
+          Object.hasOwn(body, "max_tokens")) {
+        body.max_completion_tokens = body.max_tokens;
+        delete body.max_tokens;
+      } else if ((error?.param === "temperature" || error?.param === "top_p") &&
+                 (error.code === "unsupported_parameter" || error.code === "unsupported_value") &&
+                 Object.hasOwn(body, error.param)) {
+        delete body[error.param];
+      } else {
+        break;
+      }
+      res = await send();
+    }
     if (!res.ok) {
-      const errBody = (await res.text().catch(() => "")) as string;
       let msg = `خطای ${res.status}`;
       try {
         const j = JSON.parse(errBody) as { error?: { message?: string } };
