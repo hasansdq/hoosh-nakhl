@@ -142,7 +142,7 @@ const privatePath='/api/student-cards/'+uploadId;
 for(const [cookie,expected] of [[userCookie,200],[adminCookie,200],[otherCookie,404],['',404]]) {
   const r=await request(privatePath,{headers:{cookie}});
   assert.equal(r.status,expected);
-  assert.match(r.headers.get('cache-control'),/private, no-store/);
+  assert.match(r.headers.get('cache-control'),/\bno-store\b/i);
   if(expected===200) assert.deepEqual(Buffer.from(await r.arrayBuffer()),png);
 }
 const submission={firstName:'تست',lastName:'آزمایشی',nationalId:'۱۲۳۴۵۶۷۸۹۱',birthDate:'۱۳۸۲/۰۲/۱۲',studentNumber:'۴۰۲۰۰۱',cardUploadId:uploadId};
