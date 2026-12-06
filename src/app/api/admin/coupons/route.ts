@@ -14,6 +14,7 @@ const couponSchema = z.object({
   maxDiscount: z.number().int().min(0).max(500_000_000).optional().nullable(),
   usageLimit: z.number().int().min(0).max(100000).optional(),
   perUserLimit: z.number().int().min(0).max(1000).optional(),
+  studentOnly: z.boolean().optional(),
   startsAt: z.string().optional().nullable(),
   expiresAt: z.string().optional().nullable(),
   isActive: z.boolean().optional(),
@@ -49,6 +50,7 @@ export async function GET() {
         startsAt: c.startsAt?.toISOString() ?? null,
         expiresAt: c.expiresAt?.toISOString() ?? null,
         isActive: c.isActive,
+        studentOnly: c.studentOnly,
         ordersCount: c._count.orders,
       })),
     });
@@ -92,6 +94,7 @@ export async function POST(req: NextRequest) {
         maxDiscount: data.maxDiscount && data.maxDiscount > 0 ? data.maxDiscount : null,
         usageLimit: data.usageLimit ?? 0,
         perUserLimit: data.perUserLimit ?? 1,
+        studentOnly: data.studentOnly ?? false,
         startsAt: parseDate(data.startsAt),
         expiresAt: parseDate(data.expiresAt),
         isActive: data.isActive ?? true,

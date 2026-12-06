@@ -47,6 +47,8 @@ model User {
   note        String? // admin note about user
   /// شناسه عددی مشتری برای نرم‌افزار باران — طبق مستندات باید > 500000 باشد
   baranCustomerId Int?
+  /// کد اشتراک دانشجویی ۸ رقمی منحصربه‌فرد — پس از تایید احراز هویت دانشجویی توسط مدیر صادر می‌شود
+  studentCode String? @unique
   lastLoginAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -57,6 +59,37 @@ model User {
   sessions     Session[]
   reviews      Review[]
   favorites    Favorite[]
+  studentVerifications StudentVerification[]
+}
+
+// ============ Student Verification (اشتراک دانشجویی) ============
+
+/// درخواست‌های احراز هویت دانشجویی — هر ارسال یک ردیف جدید می‌سازد تا
+/// تاریخچهٔ کامل (ارسال/رد/ارسال مجدد) برای مدیر حفظ شود. وضعیت فعلی
+/// کاربر = جدیدترین ردیف؛ «دانشجو بودن» با User.studentCode مشخص می‌شود.
+model StudentVerification {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  firstName     String // نام (مطابق کارت دانشجویی)
+  lastName      String // نام خانوادگی
+  nationalId    String // کد ملی ۱۰ رقمی
+  birthDate     String // تاریخ تولد شمسی "1375/03/12"
+  studentNumber String // شماره دانشجویی
+  cardImage     String // تصویر کارت دانشجویی — کلید ذخیره‌سازی /f/ (مرجع ممیزی)
+  /// شناسهٔ رکورد آپلود — ارائه از مسیر خصوصی /api/student-cards/{id} (فقط مالک یا مدیر)
+  cardUploadId  String?
+  status        String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  /// علت رد — به کاربر در پنل کاربری نمایش داده می‌شود تا در درخواست بعدی لحاظ کند
+  rejectionReason String?
+  reviewedAt    DateTime?
+  /// نام کاربری مدیر بررسی‌کننده
+  reviewedBy    String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
 }
 
 model Address {
@@ -290,6 +323,8 @@ model Coupon {
   usageLimit  Int       @default(0) // 0 = نامحدود
   usedCount   Int       @default(0)
   perUserLimit Int      @default(1) // حداکثر استفاده هر کاربر
+  /// فقط برای حساب‌های دانشجویی تاییدشده قابل استفاده است
+  studentOnly Boolean   @default(false)
   startsAt    DateTime?
   expiresAt   DateTime?
   isActive    Boolean   @default(true)

@@ -27,6 +27,7 @@ export async function GET() {
       newPaidOrders,
       pendingReviews,
       activeCoupons,
+      pendingStudentRequests,
     ] = await Promise.all([
       db.order.count(),
       db.order.count({ where: { paymentStatus: "PAID" } }),
@@ -58,6 +59,8 @@ export async function GET() {
       }),
       db.review.count({ where: { status: "PENDING" } }),
       db.coupon.count({ where: { isActive: true } }),
+      // student verification requests awaiting expert review — nav badge
+      db.studentVerification.count({ where: { status: "PENDING" } }),
     ]);
 
     // revenue chart (last 14 days)
@@ -89,6 +92,7 @@ export async function GET() {
         newPaidOrders,
         pendingReviews,
         activeCoupons,
+        pendingStudentRequests,
       },
       recentOrders: recentOrders.map((o) => ({
         id: o.id,

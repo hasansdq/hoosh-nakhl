@@ -10,6 +10,12 @@ import { getStoredObject } from "@/lib/uploads";
  *
  * In local development the same route reads from the Miniflare R2 bucket
  * (persistent state in `.wrangler/state`) — one code path for every runtime.
+ *
+ * NOTE: this route is PUBLIC, so its key allow-list only ever contains the
+ * public kinds (food / avatar / general). Private documents — student-card
+ * images — are deliberately excluded and must stay that way; they are
+ * served by the authenticated route /api/student-cards/[uploadId] with
+ * owner/admin authorization and `Cache-Control: private, no-store`.
  */
 
 const KEY_RE = /^(food|avatar|general)-[0-9a-f-]{36}\.(webp|jpg|png|gif|avif)$/i;

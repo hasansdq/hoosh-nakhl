@@ -7,7 +7,7 @@
  *  - Other /api/*: network-only (auth/session-dependent)
  *  - Cross-origin: pass-through (no interception)
  */
-const VERSION = "nakhl-v4";
+const VERSION = "nakhl-v5";
 const CORE_ASSETS = [
   "/",
   "/manifest.json",
@@ -54,6 +54,9 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(staleWhileRevalidate(req, "nakhl-menu"));
     return;
   }
+
+  // Authenticated API responses must never enter the offline cache.
+  if (url.pathname.startsWith("/api/")) return;
 
   // 2) static assets — cache-first
   if (

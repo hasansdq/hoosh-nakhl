@@ -24,6 +24,8 @@ export async function GET(req: NextRequest) {
               { firstName: { contains: search } },
               { lastName: { contains: search } },
               ...(digits ? [{ phone: { contains: `98${digits}` } }, { phone: { contains: digits } }] : []),
+              // find a student by their minted subscription code
+              { studentCode: { contains: digits || (search ?? "") } },
             ],
           }
         : {}),
@@ -38,6 +40,7 @@ export async function GET(req: NextRequest) {
         select: {
           id: true, phone: true, firstName: true, lastName: true, nationalId: true,
           email: true, birthDate: true, gender: true, avatarUrl: true, status: true, role: true,
+          studentCode: true,
           lastLoginAt: true, createdAt: true,
           orders: { select: { total: true, paymentStatus: true } },
         },
@@ -60,6 +63,7 @@ export async function GET(req: NextRequest) {
           avatarUrl: u.avatarUrl,
           status: u.status,
           role: u.role,
+          studentCode: u.studentCode,
           lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
           createdAt: u.createdAt.toISOString(),
           ordersCount: u.orders.length,

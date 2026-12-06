@@ -71,6 +71,8 @@ export async function GET(req: NextRequest) {
             { firstName: { contains: q } },
             { lastName: { contains: q } },
             { phone: { contains: q } },
+            // student subscription code search (⌘K palette finds students)
+            { studentCode: { contains: q } },
           ],
         },
         orderBy: { createdAt: "desc" },

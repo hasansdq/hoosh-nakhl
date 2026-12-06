@@ -26,7 +26,7 @@ import { formatToman, formatJalali, toPersianDigits, formatPhone, timeAgo } from
 import {
   Users, Search, ChevronLeft, Ban, CheckCircle2, Mail, Phone, Calendar, ShoppingBag,
   MapPin, Star, MessageCircle, Heart, FileText, Save, ShieldCheck, Wallet,
-  TrendingUp, ClipboardList, Loader2,
+  TrendingUp, ClipboardList, Loader2, GraduationCap, IdCard,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -42,6 +42,7 @@ interface UserRow {
   avatarUrl: string | null;
   status: string;
   role: string;
+  studentCode: string | null;
   lastLoginAt: string | null;
   createdAt: string;
   ordersCount: number;
@@ -74,6 +75,16 @@ interface UserDetail {
   status: string;
   note: string | null;
   baranCustomerId: number | null;
+  studentCode: string | null;
+  studentVerification: {
+    status: string;
+    studentNumber: string;
+    birthDate: string;
+    cardImage: string;
+    rejectionReason: string | null;
+    reviewedAt: string | null;
+    createdAt: string;
+  } | null;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -250,6 +261,12 @@ export function UsersManager({ initialFilter }: { initialFilter?: string } = {})
                       {u.role === "ADMIN" && (
                         <Badge variant="outline" className="border-primary/40 text-[10px] text-primary">مدیر</Badge>
                       )}
+                      {u.studentCode && (
+                        <Badge className="gap-1 bg-emerald-500/15 text-[10px] text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400">
+                          <GraduationCap className="h-3 w-3" />
+                          دانشجو
+                        </Badge>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span dir="ltr">{formatPhone(u.phone)}</span>
@@ -353,6 +370,12 @@ function UserDossier({
               {detail.role === "ADMIN" && (
                 <Badge variant="outline" className="border-primary/40 text-[10px] text-primary">مدیر سیستم</Badge>
               )}
+              {detail.studentCode && (
+                <Badge className="gap-1 bg-emerald-500/15 text-[10px] text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400">
+                  <GraduationCap className="h-3 w-3" />
+                  حساب دانشجویی — کد {toPersianDigits(detail.studentCode)}
+                </Badge>
+              )}
             </div>
             <div className="mt-0.5 text-xs font-normal text-muted-foreground">
               پرونده مشتری — متادیتا و سوابق عملکرد
@@ -391,6 +414,22 @@ function UserDossier({
               icon={FileText}
               label="شناسه باران"
               value={toPersianDigits(detail.baranCustomerId)}
+              ltr
+            />
+          )}
+          {detail.studentCode && (
+            <InfoBox
+              icon={GraduationCap}
+              label="کد اشتراک دانشجویی"
+              value={toPersianDigits(detail.studentCode)}
+              ltr
+            />
+          )}
+          {detail.studentVerification && (
+            <InfoBox
+              icon={IdCard}
+              label="شماره دانشجویی"
+              value={toPersianDigits(detail.studentVerification.studentNumber)}
               ltr
             />
           )}

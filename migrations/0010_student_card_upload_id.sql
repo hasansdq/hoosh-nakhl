@@ -1,0 +1,27 @@
+-- 0010: Student-card images go private — verification rows now store the upload record ID.
+-- ---------------------------------------------------------------------------
+-- Rationale (owner directive): student-card uploads are private identity
+-- documents. They used to be referenced by their /f/<key> URL, but the
+-- public /f route deliberately excludes the "student-card" kind — so the
+-- stored URL always 404ed and reviewers could not inspect the document.
+--
+-- Fix (no change to /f — it stays public-only):
+--  • student cards are now served ONLY through the authenticated route
+--    GET /api/student-cards/{uploadId}: it loads the upload record first,
+--    verifies the file kind is student-card, and allows just the file's
+--    owner or a logged-in admin (document reviewer). Responses carry
+--    `Cache-Control: private, no-store`.
+--  • new submissions send the upload ID and the server re-verifies the
+--    file is a student-card upload owned by the submitting user — another
+--    user's file or a non-card upload (avatar, food image…) is refused.
+--
+-- Safety: purely additive — one nullable column on StudentVerification.
+-- `cardImage` (the storage key) is kept as the canonical audit reference;
+-- `cardUploadId` is the pointer the private route serves by. Legacy rows
+-- (pre-0010) keep NULL and the read APIs resolve their upload record via
+-- the stored URL, so historical requests stay viewable.
+--
+-- Applies identically on Cloudflare D1 (wrangler d1 migrations apply)
+-- and Docker/VPS (docker/migrate.mjs — forward-only, transactional).
+
+ALTER TABLE "StudentVerification" ADD COLUMN "cardUploadId" TEXT;

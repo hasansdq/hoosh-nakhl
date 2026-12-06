@@ -73,13 +73,14 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         id: true, phone: true, firstName: true, lastName: true,
         nationalId: true, email: true, birthDate: true, gender: true,
         avatarUrl: true, role: true, status: true, note: true,
+        studentCode: true,
         baranCustomerId: true, lastLoginAt: true, createdAt: true, updatedAt: true,
       },
     });
     if (!user) return fail("کاربر یافت نشد", 404);
 
     // ---- order aggregates (single pass over the user's orders) ----
-    const [orderRows, addresses, reviewRows, favCount, chatCount, reviewStats] = await Promise.all([
+    const [orderRows, addresses, reviewRows, favCount, chatCount, reviewStats, studentVerification] = await Promise.all([
       db.order.findMany({
         where: { userId: id },
         orderBy: { createdAt: "desc" },
@@ -102,6 +103,11 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       db.favorite.count({ where: { userId: id } }),
       db.chatSession.count({ where: { userId: id } }),
       db.review.aggregate({ where: { userId: id }, _count: { _all: true }, _avg: { rating: true } }),
+      // latest student-verification request (approved → shows the minted code)
+      db.studentVerification.findFirst({
+        where: { userId: id },
+        orderBy: { createdAt: "desc" },
+      }).catch(() => null),
     ]);
 
     const paid = orderRows.filter((o) => o.paymentStatus === "PAID");
@@ -124,6 +130,21 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         status: user.status,
         note: user.note,
         baranCustomerId: user.baranCustomerId,
+        studentCode: user.studentCode,
+        studentVerification: studentVerification
+          ? {
+              status: studentVerification.status,
+              studentNumber: studentVerification.studentNumber,
+              birthDate: studentVerification.birthDate,
+              cardImage: studentVerification.cardImage,
+              // private-route pointer — the card is served to reviewers via
+              // /api/student-cards/{cardUploadId}, never from the public /f
+              cardUploadId: studentVerification.cardUploadId,
+              rejectionReason: studentVerification.rejectionReason,
+              reviewedAt: studentVerification.reviewedAt?.toISOString() ?? null,
+              createdAt: studentVerification.createdAt.toISOString(),
+            }
+          : null,
         lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
         createdAt: user.createdAt.toISOString(),
         updatedAt: user.updatedAt.toISOString(),

@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { formatToman, formatJalali, toPersianDigits, toEnglishDigits } from "@/lib/fa";
 import { toast } from "sonner";
-import { Ticket, Plus, Copy, Pencil, Trash2, Loader2, ShoppingBag, CalendarClock } from "lucide-react";
+import { Ticket, Plus, Copy, Pencil, Trash2, Loader2, ShoppingBag, CalendarClock, GraduationCap } from "lucide-react";
 
 interface CouponRow {
   id: string;
@@ -49,6 +49,7 @@ interface CouponRow {
   usageLimit: number;
   usedCount: number;
   perUserLimit: number;
+  studentOnly: boolean;
   startsAt: string | null;
   expiresAt: string | null;
   isActive: boolean;
@@ -64,6 +65,7 @@ interface CouponForm {
   maxDiscount: string;
   usageLimit: string;
   perUserLimit: string;
+  studentOnly: boolean;
   expiresAt: string;
 }
 
@@ -76,6 +78,7 @@ const EMPTY_FORM: CouponForm = {
   maxDiscount: "",
   usageLimit: "",
   perUserLimit: "1",
+  studentOnly: false,
   expiresAt: "",
 };
 
@@ -129,6 +132,7 @@ export function CouponsManager() {
       maxDiscount: c.maxDiscount ? String(c.maxDiscount) : "",
       usageLimit: c.usageLimit ? String(c.usageLimit) : "",
       perUserLimit: c.perUserLimit ? String(c.perUserLimit) : "1",
+      studentOnly: c.studentOnly,
       expiresAt: c.expiresAt ? c.expiresAt.slice(0, 10) : "",
     });
     setDialogOpen(true);
@@ -154,6 +158,7 @@ export function CouponsManager() {
       maxDiscount,
       usageLimit: Number(toEnglishDigits(form.usageLimit)) || 0,
       perUserLimit: Number(toEnglishDigits(form.perUserLimit)) || 1,
+      studentOnly: form.studentOnly,
       expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
     };
 
@@ -256,6 +261,12 @@ export function CouponsManager() {
                   <Badge className="border-gold/40 bg-gold/10 text-[11px] text-gold-foreground">
                     {couponValueLabel(c)}
                   </Badge>
+                  {c.studentOnly && (
+                    <Badge className="gap-1 bg-emerald-500/15 text-[11px] text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400">
+                      <GraduationCap className="h-3 w-3" />
+                      فقط دانشجویان
+                    </Badge>
+                  )}
                   {c.type === "PERCENT" && c.maxDiscount != null && (
                     <Badge variant="outline" className="text-[10px] text-muted-foreground">
                       سقف {formatToman(c.maxDiscount)}
@@ -450,6 +461,30 @@ export function CouponsManager() {
                 className="rounded-xl"
               />
               <p className="text-[10px] text-muted-foreground">خالی بگذارید تا بدون انقضا باشد</p>
+            </div>
+            <div className="space-y-1.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 sm:col-span-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600">
+                    <GraduationCap className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <Label htmlFor="coupon-student-only" className="text-sm font-bold">
+                      فقط دانشجویان
+                    </Label>
+                    <p className="mt-0.5 text-[11px] leading-5 text-muted-foreground">
+                      این کد فقط روی حساب‌های دانشجویی تایید‌شده (دارای کد اشتراک دانشجویی) قابل
+                      استفاده است — برای بقیهٔ مشتری‌ها پیام مناسبی نمایش داده می‌شود
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  id="coupon-student-only"
+                  checked={form.studentOnly}
+                  onCheckedChange={(v) => setForm({ ...form, studentOnly: v })}
+                  aria-label="فقط دانشجویان"
+                />
+              </div>
             </div>
           </div>
 

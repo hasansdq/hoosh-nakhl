@@ -15,14 +15,14 @@ import "server-only";
  * specific is evaluated at import time, and none of these code paths ever
  * execute on workerd (the storage selector in ./index.ts picks R2 there).
  *
- * Keys follow the exact R2 naming scheme (`food|avatar|general-<uuid>.<ext>`)
+ * Keys follow the exact R2 naming scheme (`food|avatar|general|student-card-<uuid>.<ext>`)
  * and are validated against a strict regex before touching the filesystem,
  * so path traversal is impossible by construction.
  */
 
 /** Valid storage key — one flat directory, UUID filename, fixed extensions. */
 export const FS_UPLOAD_KEY_RE =
-  /^(food|avatar|general)-[0-9a-f-]{36}\.(webp|jpg|png|gif|avif)$/i;
+  /^(food|avatar|general|student-card)-[0-9a-f-]{36}\.(webp|jpg|png|gif|avif)$/i;
 
 const CONTENT_TYPE_BY_EXT: Record<string, string> = {
   webp: "image/webp",
