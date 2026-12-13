@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
         take: 5000,
       });
       const rows: (string | number | null)[][] = [
-        ["شماره سفارش", "تاریخ", "مشتری", "موبایل", "نوع", "وضعیت", "پرداخت", "جمع", "تخفیف", "کد تخفیف", "پیک", "مالیات", "مبلغ نهایی", "آیتم‌ها"],
+        ["شماره سفارش", "تاریخ", "مشتری", "موبایل", "نوع", "وضعیت", "پرداخت", "جمع", "تخفیف", "کد تخفیف", "پیک", "مالیات", "مبلغ نهایی", "آیتم‌ها", "تخفیف هوش نخل", "سهم فعال کیف پول", "کش‌بک اولیه"],
         ...orders.map((o) => {
           const j = toJalali(o.createdAt);
           return [
@@ -52,6 +52,7 @@ export async function GET(req: NextRequest) {
             o.taxAmount,
             o.total,
             o.items.map((i) => `${i.name}×${i.quantity}`).join(" | "),
+            o.aiDiscount, o.walletSpend, o.cashbackAmount,
           ];
         }),
       ];

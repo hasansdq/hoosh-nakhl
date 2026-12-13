@@ -27,6 +27,8 @@ export interface DeterministicResult {
   nextStage: ChatStage | null;
   reply: string | null;
   confidence: number;
+  /** نام گزینه‌های رقیب هنگام ابهام (وقتی پر است، چیزی به سبد اضافه نشده) */
+  ambiguous?: string[];
 }
 
 function extractQuantity(text: string): number {
@@ -62,79 +64,249 @@ function lastIndexOfWord(haystack: string, needle: string): number {
   return -1;
 }
 
-/** Match user text against menu items with Persian fuzzy matching + per-item quantity */
-export function matchMenuItems(
+// ============ Smart item matching (تطبیق هوشمند سفارش) ============
+//
+// The old matcher keyword-searched the whole menu and ADDED EVERY hit whose
+// head word appeared in the message («چلو جوجه» → چلو جوجه کباب + جوجه کباب
+// بی‌استخوان + چلو کوبیده + …). The new matcher models how a human waiter
+// resolves an order phrase:
+//
+//  1. tokenize both the message and each item name (normalizePersian splits ZWNJ)
+//  2. score every item by WHICH of its own name tokens the message contains
+//     (coverage), whether they form a contiguous PREFIX of the item name, and
+//     whether the full name appears verbatim (exactName)
+//  3. ECHO SUPPRESSION — an item whose matched tokens are a subset of a
+//     stronger item's matched tokens is a coincidental hit (it only matched
+//     because it shares a word) and is dropped, unless its own full name was
+//     explicitly said
+//  4. AMBIGUITY — two items matched on exactly the same token set with equal
+//     strength («یه نوشابه» وقتی هم کوکاکولا هست هم فانتا) are NOT added:
+//     the assistant asks a short clarifying question instead
+//
+// Result: «من چلو جوجه میخوام» adds ONLY «چلو جوجه کباب» — and «یه نوشابه»
+// with two cola items asks «کوکاکولا یا فانتا؟» instead of adding both.
+
+/** حروف ربط و واژه‌های عمومی که جزء هویت نام غذا نیستند */
+const NAME_STOPWORDS = new Set(["با", "و", "از", "به", "در", "بی", "اهل", "مخصوص", "ویژه", "نیم"]);
+
+export interface ItemCandidate {
+  item: MenuCategoryData["items"][number];
+  quantity: number;
+  /** توکن‌های نام آیتم که در پیام پیدا شدند (به ترتیب نام آیتم) */
+  matchedTokens: string[];
+  /** نسبت پوشش توکن‌های نام آیتم */
+  coverage: number;
+  /** تطابق پیوسته و کامل نام آیتم در پیام (با مرز واژه) */
+  exactName: boolean;
+  /** توکن‌های تطبیق‌یافته، پیشوند پیوستهٔ نام آیتم‌اند (مثل «جوجه کباب» برای «جوجه کباب بی‌استخوان») */
+  prefixMatch: boolean;
+  /** نکتهٔ دسته: کاربر علاوه بر سرکلمه، نام دسته را هم گفته («خورشت قیمه») */
+  categoryHint: boolean;
+  /** شناسهٔ دستهٔ آیتم — برای قاعدهٔ تطبیقِ فقط-دسته‌ای */
+  categoryId: string;
+  /** واژهٔ نکتهٔ دستهٔ خود این آیتم (مثل «خورشت» برای «خورشت بامیه») */
+  catHintWord: string;
+}
+
+function tokensOf(name: string): string[] {
+  return name.split(" ").filter((t) => t.length >= 2 && !NAME_STOPWORDS.has(t));
+}
+
+export interface OrderIntentResolution {
+  /** اقلام قطعی — همان چیزی که کاربر واقعاً سفارش داده (حداکثر یک مورد از هر عبارت) */
+  resolved: { item: MenuCategoryData["items"][number]; quantity: number }[];
+  /** گزینه‌های رقیب هنگام ابهام — تعریف: مجموعهٔ توکن و امتیاز یکسان */
+  ambiguous: { item: MenuCategoryData["items"][number] }[] | null;
+  /** همهٔ نامزدهای خام قبل از حذف اکو (برای فیلتر ضدتوهم موتور) */
+  candidates: ItemCandidate[];
+}
+
+/** فراوانی یک توکن در نام همهٔ آیتم‌ها — توکنِ مشترک در ≥۳ آیتم «عمومی» است (مثل کباب/چلو/نوشابه) */
+function computeTokenFrequencies(candidates: ItemCandidate[], tokensByItem: Map<string, string[]>): Map<string, number> {
+  const freq = new Map<string, number>();
+  for (const toks of tokensByItem.values()) {
+    for (const t of toks) freq.set(t, (freq.get(t) ?? 0) + 1);
+  }
+  return freq;
+}
+
+/**
+ * رزولوشن کامل قصد سفارش از پیام کاربر — تنها منبع حقیقت تطبیق اقلام
+ * (پارسر قطعی و فیلتر ضدتوهم موتور هر دو از همین استفاده می‌کنند).
+ */
+export function resolveOrderIntent(
   text: string,
   categories: MenuCategoryData[]
-): { item: MenuCategoryData["items"][number]; quantity: number }[] {
-  // ارقام فارسی (۲/۳/…) هم باید به لاتین تبدیل شوند تا \d+ در استخراج تعداد بگیردشان
+): OrderIntentResolution {
   const norm = normalizePersian(toEnglishDigits(text));
-  const results: { item: MenuCategoryData["items"][number]; quantity: number; score: number }[] = [];
+  const raw: ItemCandidate[] = [];
+  const tokensByItem = new Map<string, string[]>();
 
   for (const cat of categories) {
-    // category hint, e.g. «خورشت‌های ایرانی» → «خورشت» — saying the category
-    // plus the item's head word («خورشت قیمه») is a strong, intentional match
+    // نکتهٔ دسته، مثل «خورشت‌های ایرانی» → «خورشت» (برای امتیاز دسته)
     const catHint = normalizePersian(cat.name).replace(/( های| ها|های|ها)( ایرانی| کرمان)?$/u, "").trim();
 
     for (const item of cat.items) {
       const itemName = normalizePersian(item.name);
-      const tokens = itemName.split(" ").filter((t) => t.length > 2);
-      const head = itemName.split(" ")[0] ?? "";
+      const tokens = tokensOf(itemName);
+      if (tokens.length === 0) continue;
+      tokensByItem.set(item.id, tokens);
 
-      let score = 0;
+      const exactName = itemName.length >= 3 && includesWord(norm, itemName);
+
+      // توکن‌های نام آیتم که در پیام هستند (به ترتیب نام)
+      const matched = tokens.filter((t) => includesWord(norm, t));
+      if (matched.length === 0 && !exactName) continue;
+
+      const coverage = matched.length / tokens.length;
+      // پیشوند پیوسته: k توکنِ اول نام آیتم دقیقاً همان توکن‌های تطبیق‌یافته باشد
+      const firstK = tokens.slice(0, matched.length).join("\u0000");
+      const matchedJoined = matched.join("\u0000");
+      const prefixMatch = matched.length > 0 && firstK === matchedJoined;
+      // نکتهٔ دسته: سرکلمه + نام دسته هر دو در پیام باشند («خورشت قیمه» → «قیمه سیب»)
+      const head = tokens[0];
+      const categoryHint =
+        matched.length === 0 && catHint.length >= 3 && head.length >= 3 &&
+        includesWord(norm, head) && includesWord(norm, catHint);
+
+      const effectiveMatched = matched.length > 0 ? matched : [head];
+
       let matchPos = -1;
-
-      if (itemName.length >= 3 && includesWord(norm, itemName)) {
-        score = 3;
+      let anchor = itemName;
+      if (exactName) {
         matchPos = norm.indexOf(itemName);
-      } else if (tokens.length > 0 && tokens.every((t) => includesWord(norm, t))) {
-        score = 2;
-        matchPos = norm.indexOf(tokens[0]);
-      } else if (head.length >= 3 && includesWord(norm, head)) {
-        score = 1;
+      } else if (matched.length > 0) {
+        // لنگر = توکنِ تطبیق‌یافته، نه نام کامل آیتم — پنجرهٔ «تعداد بعد از نام»
+        // باید بعد از خودِ کلمهٔ گفته‌شده شروع شود («سلطانی دو تا» → ۲)
+        matchPos = norm.indexOf(matched[0]);
+        anchor = matched[matched.length - 1];
+      } else if (categoryHint) {
         matchPos = norm.indexOf(head);
-      } else if (
-        catHint.length >= 3 &&
-        head.length >= 3 &&
-        includesWord(norm, catHint) &&
-        includesWord(norm, head)
-      ) {
-        // «خورشت قیمه» for the menu item «قیمه سیب» (category + head word)
-        score = 2;
-        matchPos = norm.indexOf(head);
+        anchor = head;
       }
 
-      if (score > 0 && matchPos >= 0) {
-        const qty = extractQuantityAround(norm, matchPos, itemName);
-        results.push({ item, quantity: qty, score });
+      const qty = matchPos >= 0 ? extractQuantityAround(norm, matchPos, anchor) : 1;
+
+      raw.push({
+        item,
+        quantity: qty,
+        matchedTokens: effectiveMatched,
+        coverage: exactName ? 1 : coverage,
+        exactName,
+        prefixMatch,
+        categoryHint,
+        categoryId: cat.id,
+        catHintWord: catHint,
+      });
+    }
+  }
+
+  // فراوانی توکن‌ها در نام آیتم‌ها — توکن «اختصاصی» حداکثر در ۲ آیتم مشترک است؛
+  // توکن «عمومی» (کباب/چلو/نوشابه در ≥۳ آیتم) به‌تنهایی نشانهٔ انتخاب قطعی نیست
+  const tokenFreq = computeTokenFrequencies(raw, tokensByItem);
+  const specificityOf = (tokens: string[]): number =>
+    tokens.reduce((s, t) => s + 1 / Math.max(1, tokenFreq.get(t) ?? 1), 0);
+  const isSpecific = (t: string): boolean => (tokenFreq.get(t) ?? 1) <= 2;
+  const strengthOf = (c: ItemCandidate): number =>
+    c.matchedTokens.length +
+    specificityOf(c.matchedTokens) * 0.1 +
+    c.coverage * 0.01 +
+    (c.exactName ? 10 : 0) +
+    (c.prefixMatch ? 1 : 0) +
+    (c.categoryHint ? 0.5 : 0);
+
+  // رتبه‌بندی نزولی — برندهٔ هر عبارت سفارش بالای لیست می‌ماند
+  const ranked = raw.slice().sort((a, b) => strengthOf(b) - strengthOf(a));
+
+  // ---- حذف اکو + تشخیص ابهام ----
+  const kept: ItemCandidate[] = [];
+  const ambiguous: ItemCandidate[] = [];
+  for (const c of ranked) {
+    let verdict: "keep" | "echo" | "ambiguous" = "keep";
+    for (const k of kept) {
+      const setC = new Set(c.matchedTokens);
+      const setK = new Set(k.matchedTokens);
+      const subset = [...setC].every((t) => setK.has(t));
+      if (!subset) continue; // توکن اختصاصی خودش را دارد → سفارش جدا
+      if (setC.size === setK.size) {
+        // مجموعهٔ یکسان — ابهام فقط وقتی امتیاز هم برابر باشد؛ وگرنه ضعیف‌تر اکو است
+        if (strengthOf(c) === strengthOf(k)) { verdict = "ambiguous"; break; }
+        if (strengthOf(c) < strengthOf(k)) { verdict = "echo"; break; }
+      } else if (!c.exactName) {
+        // زیرمجموعهٔ سخت‌گیرانه — فقط با نام کامل صریح نجات پیدا می‌کند
+        verdict = "echo";
+        break;
+      }
+    }
+    // قاعدهٔ توکن عمومی: اگر همهٔ توکن‌های تطبیقی این آیتم «عمومی»اند (مثل کباب که
+    // در چند آیتم مشترک است) و آیتم قوی‌تری از طریق توکن اختصاصی خودش همین عبارت
+    // را گرفته («کباب کوبیده» → کوبیده)، این تطبیقِ اتفاقی است نه قصد کاربر
+    if (
+      verdict === "keep" &&
+      !c.exactName &&
+      c.matchedTokens.length > 0 &&
+      c.matchedTokens.every((t) => !isSpecific(t)) &&
+      kept.some((k) => strengthOf(k) > strengthOf(c))
+    ) {
+      verdict = "echo";
+    }
+    // قاعدهٔ تطبیقِ فقط-دسته‌ای: تنها توکن تطبیقی این آیتم، واژهٔ خودِ دستهٔ آن است
+    // («یه خورشت قیمه» → «خورشت بامیه» فقط به‌خاطر واژهٔ عمومی «خورشت» تطبیق خورده،
+    // در حالی که کاربر واژهٔ دسته را برای توصیف قلم دیگرِ همان دسته گفته است).
+    // چنین تطبیقی فقط وقتی معتبر است که هیچ رقیب اختصاصی‌تری در همان دسته نباشد؛
+    // نام کامل صریح (exactName) همیشه نجات می‌یابد.
+    if (verdict === "keep" && !c.exactName && c.matchedTokens.length > 0) {
+      const hint = c.catHintWord;
+      const catOnly = hint.length >= 3 && c.matchedTokens.every((t) => t === hint);
+      const hasSpecificRivalInSameCategory = raw.some(
+        (o) =>
+          o.item.id !== c.item.id &&
+          o.categoryId === c.categoryId &&
+          o.matchedTokens.length > 0 &&
+          o.matchedTokens.some((t) => t !== (o.catHintWord.length >= 3 ? o.catHintWord : "\u0000"))
+      );
+      if (catOnly && hasSpecificRivalInSameCategory) {
+        verdict = "echo";
+      }
+    }
+    if (verdict === "keep") kept.push(c);
+    else if (verdict === "ambiguous") ambiguous.push(c);
+  }
+
+  // ---- تکمیل خوشهٔ ابهام: اگر رقیب هم‌امتیازِ یک قلم قطعی وجود دارد، آن قلم هم
+  // به ابهام می‌رود («یه نوشابه» با دو برند → هیچ‌کدام اضافه نمی‌شود، سوال پرسیده می‌شود)
+  if (ambiguous.length > 0) {
+    for (let i = kept.length - 1; i >= 0; i--) {
+      const k = kept[i];
+      const tied = ambiguous.some(
+        (a) =>
+          a.matchedTokens.length === k.matchedTokens.length &&
+          a.matchedTokens.every((t) => k.matchedTokens.includes(t)) &&
+          strengthOf(a) === strengthOf(k)
+      );
+      if (tied) {
+        ambiguous.push(k);
+        kept.splice(i, 1);
       }
     }
   }
 
-  // dedupe by item id keeping the highest score
-  const best = new Map<string, { item: MenuCategoryData["items"][number]; quantity: number; score: number }>();
-  for (const r of results) {
-    const existing = best.get(r.item.id);
-    if (!existing || r.score > existing.score) best.set(r.item.id, r);
-  }
+  return {
+    resolved: kept.map(({ item, quantity }) => ({ item, quantity })),
+    ambiguous: ambiguous.length > 0 ? ambiguous.map((c) => ({ item: c.item })) : null,
+    candidates: ranked,
+  };
+}
 
-  // if full-name matches exist, prefer them over weak head-token matches of other items —
-  // اما تطبیق‌های ضعیفی که سرکلمه‌شان جزء نام هیچ قلم قوی نیست باید نگه داشته شوند
-  // (مثال: «2 کباب کوبیده و 1 دوغ» → دوغ فقط تطبیق سرکلمه دارد ولی واقعاً سفارش داده شده)
-  const strong = [...best.values()].filter((r) => r.score >= 2);
-  const filtered = strong.length > 0
-    ? [
-        ...strong,
-        ...[...best.values()].filter((r) =>
-          r.score < 2 &&
-          !strong.some((s) =>
-            includesWord(normalizePersian(s.item.name), normalizePersian(r.item.name).split(" ")[0] ?? "")
-          )
-        ),
-      ]
-    : [...best.values()];
-
-  return filtered.map(({ item, quantity }) => ({ item, quantity }));
+/**
+ * رابط سازگار با فراخوان‌های قبلی — فقط اقلام قطعی را برمی‌گرداند
+ * (detectOrderEditIntent و mentionsFood فقط به «چیزی گفته شده؟» اهمیت دارند).
+ */
+export function matchMenuItems(
+  text: string,
+  categories: MenuCategoryData[]
+): { item: MenuCategoryData["items"][number]; quantity: number }[] {
+  return resolveOrderIntent(text, categories).resolved;
 }
 
 function extractQuantityAround(norm: string, matchPos: number, itemName: string): number {
@@ -384,7 +556,17 @@ export function deterministicParse(
 
   // --- Remove items ---
   if (REMOVE_WORDS.some((w) => norm.includes(normalizePersian(w)))) {
-    const matches = matchMenuItems(message, categories);
+    const resolution = resolveOrderIntent(message, categories);
+    const matches = resolution.resolved;
+    if (resolution.ambiguous && matches.length === 0 && draft && draft.items.length > 0) {
+      const names = resolution.ambiguous.map((c) => c.item.name).join(" یا ");
+      return {
+        actions: [],
+        nextStage: null,
+        reply: `کدوم مورد رو حذف کنم؟ 🤔 ${names}؟`,
+        confidence: 0.75,
+      };
+    }
     if (matches.length > 0 && draft && draft.items.length > 0) {
       for (const m of matches) {
         actions.push({ type: "REMOVE_ITEM", itemId: m.item.id, quantity: 0 });
@@ -435,8 +617,22 @@ export function deterministicParse(
     return { actions: [], nextStage: null, reply: "برای اضافه‌کردن غذا، نام و تعداد آن را بگویید؛ هنوز چیزی به سبد اضافه نشده است.", confidence: 0.8 };
   }
 
-  // --- Add items ---
-  const matched = matchMenuItems(message, categories);
+  // --- Add items (تطبیق هوشمند: فقط بهترین تطبیق هر عبارت + سوال شفاف‌سازی هنگام ابهام) ---
+  const resolution = resolveOrderIntent(message, categories);
+  const matched = resolution.resolved;
+
+  // ابهام واقعی (مجموعهٔ توکن یکسان): چیزی اضافه نمی‌شود — سوال کوتاه پرسیده می‌شود
+  if (matched.length === 0 && resolution.ambiguous && !isMenuQuestion(message)) {
+    const names = resolution.ambiguous.slice(0, 4).map((c) => `«${c.item.name}»`).join(" یا ");
+    return {
+      actions: [],
+      nextStage: null,
+      reply: `کدومش رو می‌خواهید؟ 🤔 بین این گزینه‌های منو مردد شدم: ${names}\nنام دقیق (یا از منوی کنار دستتون) رو بگید تا فقط همون رو اضافه کنم.`,
+      confidence: 0.75,
+      ambiguous: resolution.ambiguous.map((c) => c.item.name),
+    };
+  }
+
   if (matched.length > 0) {
     for (const m of matched) {
       if (!m.item.isAvailable) continue;
@@ -457,6 +653,13 @@ export function deterministicParse(
       }
       return { actions, nextStage, reply, confidence };
     }
+    // تنها تطبیق‌ها ناموجود بودند
+    return {
+      actions: [],
+      nextStage: null,
+      reply: `متأسفانه ${matched.map((m) => m.item.name).join("، ")} فعلاً ناموجود است 😔 چیز دیگه‌ای از منو میل دارید؟`,
+      confidence: 0.8,
+    };
   }
 
   // --- Finish / proceed ---

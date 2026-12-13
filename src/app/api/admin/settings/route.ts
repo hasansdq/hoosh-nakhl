@@ -4,7 +4,7 @@ import { getSettings, saveSettings, invalidateSettingsCache, maskSecrets, type S
 import { getClientIp } from "@/lib/auth";
 import { z } from "zod";
 
-const VALID_GROUPS = ["ai", "sms", "payment", "general"] as const;
+const VALID_GROUPS = ["ai", "sms", "payment", "general", "cashback"] as const;
 
 function isSettingsGroup(value: string): value is SettingsGroup {
   return (VALID_GROUPS as readonly string[]).includes(value);
@@ -82,6 +82,20 @@ const groupSchemas: Record<string, z.ZodTypeAny> = {
     instagram: z.string().max(100).optional(),
     telegram: z.string().max(100).optional(),
     aboutText: z.string().max(2000).optional(),
+    // تخفیف هوش نخل (فقط سفارش‌های چت)
+    aiDiscountEnabled: z.boolean().optional(),
+    aiDiscountPercent: z.number().min(0).max(50).optional(),
+    aiDiscountMinOrder: z.number().int().min(0).max(100_000_000).optional(),
+  }),
+  cashback: z.object({
+    enabled: z.boolean().optional(),
+    percent: z.number().min(0).max(50).optional(),
+    excludedCategoryIds: z.array(z.string().max(50)).max(50).optional(),
+    minOrderTotal: z.number().int().min(0).max(100_000_000).optional(),
+    maxPerOrder: z.number().int().min(0).max(100_000_000).optional(),
+    walletEnabled: z.boolean().optional(),
+    smsNotify: z.boolean().optional(),
+    smsTemplate: z.string().max(500).optional(),
   }),
 };
 

@@ -11,6 +11,7 @@ export interface ShareOrderData {
   type: string;
   subtotal: number;
   discount?: number;
+  aiDiscount?: number; walletSpend?: number; cashbackAmount?: number; paid?: boolean;
   couponCode?: string | null;
   deliveryFee?: number;
   taxAmount?: number;
@@ -39,14 +40,20 @@ export function buildOrderShareText(order: ShareOrderData): string {
   if (order.discount && order.discount > 0) {
     lines.push(`تخفیف${order.couponCode ? ` (کد ${order.couponCode})` : ""}: −${formatToman(order.discount)}`);
   }
+  if (order.aiDiscount) lines.push(`تخفیف هوش نخل: −${formatToman(order.aiDiscount)}`);
   if (order.type === "DELIVERY" && order.deliveryFee != null) {
     lines.push(`هزینه پیک: ${order.deliveryFee === 0 ? "رایگان" : formatToman(order.deliveryFee)}`);
   }
   if (order.taxAmount != null) lines.push(`مالیات ارزش افزوده: ${formatToman(order.taxAmount)}`);
   lines.push(`مبلغ کل: ${formatToman(order.total)}`);
+  if (order.walletSpend) {
+    lines.push(`${order.paid ? "پرداخت" : "رزرو"} از کیف پول: ${formatToman(order.walletSpend)}`);
+    lines.push(`سهم درگاه: ${formatToman(order.total - order.walletSpend)}`);
+  }
+  if (order.cashbackAmount) lines.push(`کش‌بک: ${formatToman(order.cashbackAmount)}`);
   if (order.paymentRef) lines.push(`کد رهگیری پرداخت: ${toPersianDigits(order.paymentRef)}`);
   lines.push("─".repeat(22));
-  lines.push("سفارش آنلاین: rafsanjan-nakhl.ir");
+  lines.push("سفارش آنلاین: foodnakhl.ir");
   return lines.join("\n");
 }
 

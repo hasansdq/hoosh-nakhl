@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSettings, DEFAULT_GENERAL_SETTINGS } from "@/lib/settings";
+import { type CashbackSettings, getSettings, DEFAULT_GENERAL_SETTINGS } from "@/lib/settings";
 import { describeBusinessHours, normalizeBusinessHours, type BusinessHours } from "@/lib/hours";
 
 /**
@@ -9,6 +9,7 @@ import { describeBusinessHours, normalizeBusinessHours, type BusinessHours } fro
  */
 export async function GET() {
   try {
+    const cashback = await getSettings<CashbackSettings>("cashback");
     const s = await getSettings<{
       restaurantName: string;
       restaurantTagline: string;
@@ -25,6 +26,10 @@ export async function GET() {
       deliveryFee: number;
       minOrderAmount: number;
       freeDeliveryOver: number;
+      // تخفیف هوش نخل — نمایش شفاف در UI چت (ردیف فاکتور)
+      aiDiscountEnabled: boolean;
+      aiDiscountPercent: number;
+      aiDiscountMinOrder: number;
     }>("general");
 
     // structured hours are the single source of truth; the display text is derived
@@ -50,6 +55,11 @@ export async function GET() {
         deliveryFee: s.deliveryFee,
         minOrderAmount: s.minOrderAmount,
         freeDeliveryOver: s.freeDeliveryOver,
+        // تخفیف هوش نخل — برای بج/پیام تشویقی «سفارش از چت X٪ تخفیف دارد»
+        walletEnabled: cashback.walletEnabled,
+        aiDiscountEnabled: s.aiDiscountEnabled,
+        aiDiscountPercent: s.aiDiscountPercent,
+        aiDiscountMinOrder: s.aiDiscountMinOrder,
       },
     });
   } catch {

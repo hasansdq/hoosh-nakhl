@@ -43,7 +43,7 @@ interface TrackOrder {
   total: number;
   subtotal: number;
   deliveryFee: number;
-  discount: number;
+  discount: number; aiDiscount: number;
   taxAmount: number;
   createdAt: string;
   updatedAt: string;
@@ -261,7 +261,7 @@ export function TrackView() {
         statusLabel: result.statusLabel,
         type: result.type,
         subtotal: result.subtotal,
-        discount: result.discount,
+        discount: result.discount, aiDiscount: result.aiDiscount,
         deliveryFee: result.deliveryFee,
         taxAmount: result.taxAmount,
         total: result.total,
@@ -474,6 +474,7 @@ export function TrackView() {
                 <span>جمع اقلام</span>
                 <span>{formatToman(result.subtotal)}</span>
               </div>
+              {result.aiDiscount > 0 && <div className="flex justify-between"><span>تخفیف هوش نخل</span><span>−{formatToman(result.aiDiscount)}</span></div>}
               {result.discount > 0 && (
                 <div className="flex justify-between font-bold text-emerald-700 dark:text-emerald-400">
                   <span>تخفیف</span>

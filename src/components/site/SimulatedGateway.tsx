@@ -15,7 +15,7 @@ export function SimulatedGateway() {
   const [processing, setProcessing] = useState<"success" | "failed" | null>(null);
 
   if (!paymentSimulation) return null;
-  const { authority, orderNumber, total } = paymentSimulation;
+  const { authority, orderNumber, total, payable } = paymentSimulation;
 
   const complete = async (success: boolean) => {
     setProcessing(success ? "success" : "failed");
@@ -56,7 +56,12 @@ export function SimulatedGateway() {
         <CardContent className="space-y-5 p-6">
           <div className="rounded-2xl border bg-muted/40 p-4 text-center">
             <div className="text-xs text-muted-foreground">مبلغ قابل پرداخت</div>
-            <div className="mt-1 text-3xl font-black text-primary">{formatToman(total)}</div>
+            <div className="mt-1 text-3xl font-black text-primary">{formatToman(payable ?? total)}</div>
+            {(payable != null && payable !== total) && (
+              <div className="mt-1 text-[11px] text-muted-foreground">
+                مبلغ سفارش: {formatToman(total)} — باقی‌مانده پس از کیف پول
+              </div>
+            )}
             <div className="mt-2 text-[11px] text-muted-foreground">
               شماره سفارش: <b dir="ltr">{orderNumber}</b>
             </div>
@@ -109,6 +114,7 @@ export function PaymentResultBanner() {
 
   if (!paymentResult) return null;
 
+  const pending = paymentResult.reason === "pending" || paymentResult.reason === "stale";
   const success = paymentResult.status === "success";
 
   return (
@@ -121,7 +127,7 @@ export function PaymentResultBanner() {
             <XCircle className="mx-auto h-16 w-16" />
           )}
           <h2 className="mt-3 text-2xl font-black">
-            {success ? "پرداخت با موفقیت انجام شد!" : "پرداخت ناموفق بود"}
+            {success ? "پرداخت با موفقیت انجام شد!" : pending ? "وضعیت پرداخت را بررسی کنید" : "پرداخت ناموفق بود"}
           </h2>
         </div>
         <CardContent className="space-y-4 p-6">
@@ -144,12 +150,12 @@ export function PaymentResultBanner() {
               </>
             ) : (
               <>
-                سفارش شما ثبت شد اما پرداخت انجام نشد 😔
+                {pending ? "این بازگشت از درگاه نتیجهٔ قطعی سفارش نیست." : "پرداخت تأیید نشد."}
                 <br />
                 شماره سفارش: <b dir="ltr">{paymentResult.orderNumber}</b>
                 <br />
                 <span className="text-xs text-muted-foreground">
-                  از «هوش نخل» دوباره سفارش‌گیری کنید و پرداخت را تکرار کنید. مبلغی از حساب شما کسر نشده است.
+                  قبل از پرداخت دوباره، «سفارش‌های من» را بررسی کنید. اگر پول کسر شده یا نتیجه نامشخص است، با پشتیبانی تماس بگیرید.
                 </span>
               </>
             )}

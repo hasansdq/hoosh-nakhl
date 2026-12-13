@@ -52,6 +52,7 @@ type TrackableOrder = {
   orderNumber: string;
   status: string;
   paymentStatus: string;
+  walletSpend?: number;
   total: number;
   type: string;
   createdAt: Date;
@@ -96,7 +97,7 @@ export async function notifyChatPaymentPending(order: TrackableOrder) {
 /** Failure: keep the order editable + offer retry, right inside the chat */
 export async function notifyChatPaymentFailed(order: TrackableOrder) {
   const content = [
-    "پرداخت ناموفق بود 😔 اما نگران نباشید — مبلغی از حساب شما کسر نشده است.",
+    "پرداخت ناموفق بود 😔 اگر مبلغی از حساب بانکی شما کسر شده، قبل از پرداخت مجدد وضعیت را بررسی کنید.",
     `شماره سفارش: ${order.orderNumber}`,
     "می‌توانید از دکمه «پرداخت مجدد» در کارت زیر استفاده کنید، یا اگر می‌خواهید سفارش را تغییر بدهید همین‌جا بنویسید تا فاکتور را برایتان باز کنم.",
   ].join("\n");

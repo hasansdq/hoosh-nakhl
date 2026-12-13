@@ -3,12 +3,13 @@ import { db } from "@/lib/db";
 import { getSettings, type AISettings, type GeneralSettings } from "@/lib/settings";
 import { chatCompletion, extractJson } from "@/lib/ai";
 import { buildSystemPrompt, type ChatStage, type MenuCategoryData, type OrderDraft, type OrderHistoryEntry, type TopFavoriteEntry } from "./prompts";
-import { isMenuQuestion, deterministicParse, matchMenuItems, includesWord, detectStageNavIntent, wantsTracking, type ParsedAction } from "./parser";
+import { isMenuQuestion, deterministicParse, matchMenuItems, resolveOrderIntent, includesWord, detectStageNavIntent, wantsTracking, type ParsedAction } from "./parser";
 import { normalizePersian, formatToman } from "@/lib/fa";
 import { extractAllergenPhrases, matchAllergens } from "@/lib/chat/allergens";
 import { checkCoupon } from "@/lib/coupons";
 import { safeParseDietaryPrefs } from "@/lib/api";
 import { dinnerOnlyMessage, isDinnerShiftNow } from "@/lib/hours";
+
 
 // ============ Types ============
 
@@ -43,6 +44,9 @@ export interface OrderSummaryPayload {
   couponCode?: string;
   couponTitle?: string;
   couponLabel?: string;
+  /** تخفیف ویژهٔ هوش نخل — فقط برای سفارش‌های ثبت‌شده از چت (فایل حاضر) */
+  aiDiscount?: number;
+  aiDiscountPercent?: number;
   total: number;
   deliveryMethod: "DELIVERY" | "PICKUP";
   address?: string;
@@ -53,6 +57,7 @@ export interface OrderSummaryPayload {
 }
 
 export interface TrackingPayload {
+  walletSpend?: number;
   orderNumber: string;
   status: string;
   statusLabel: string;
@@ -298,9 +303,9 @@ function applyActions(
 // ============ Stage machine validation ============
 
 /** An order can be re-opened for editing while it has not been paid yet */
-export function isOrderEditable(order: { status: string; paymentStatus: string }): boolean {
+export function isOrderEditable(order: { status: string; paymentStatus: string; verifyAuthority?: string | null }): boolean {
   return (
-    order.paymentStatus !== "PAID" &&
+    !order.verifyAuthority && order.status !== "CANCELED" && order.paymentStatus !== "PAID" &&
     (order.status === "PENDING_PAYMENT" || order.status === "PAYMENT_FAILED" || order.paymentStatus === "PENDING" || order.paymentStatus === "FAILED")
   );
 }
@@ -357,10 +362,27 @@ function validateStageTransition(current: ChatStage, suggested: ChatStage | null
 
 // ============ Compute pricing ============
 
+/**
+ * تخفیف ویژهٔ «هوش نخل» — فقط به سفارش‌هایی که از گفتگو ثبت می‌شوند (AI)
+ * تعلق می‌گیرد؛ سبد دستی سایت مشمول نمی‌شود. شرط: مبلغ سبد پس از تخفیف
+ * کوپن حداقل aiDiscountMinOrder باشد. مبنای تخفیف همین مبلغ پس از کوپن است.
+ */
+export function computeAiDiscount(
+  general: Pick<GeneralSettings, "aiDiscountEnabled" | "aiDiscountPercent" | "aiDiscountMinOrder">,
+  netBase: number,
+  source: "AI" | "CART"
+): number {
+  if (source !== "AI" || !general.aiDiscountEnabled || general.aiDiscountPercent <= 0) return 0;
+  if (netBase <= 0) return 0;
+  if (general.aiDiscountMinOrder > 0 && netBase < general.aiDiscountMinOrder) return 0;
+  return Math.min(Math.round((netBase * general.aiDiscountPercent) / 100), netBase);
+}
+
 export function computePricing(
   draft: OrderDraft,
   general: GeneralSettings,
-  discount = 0
+  discount = 0,
+  aiDiscount = 0
 ) {
   const subtotal = draft.items.reduce((s, i) => s + i.price * i.quantity, 0);
   let deliveryFee = 0;
@@ -368,11 +390,12 @@ export function computePricing(
     deliveryFee = general.freeDeliveryOver > 0 && subtotal >= general.freeDeliveryOver ? 0 : general.deliveryFee;
   }
   const safeDiscount = Math.max(0, Math.min(discount, subtotal));
-  const taxableBase = subtotal - safeDiscount;
+  const safeAiDiscount = Math.max(0, Math.min(aiDiscount, subtotal - safeDiscount));
+  const taxableBase = subtotal - safeDiscount - safeAiDiscount;
   const taxPercent = general.taxPercent;
   const taxAmount = Math.round((taxableBase * taxPercent) / 100);
   const total = taxableBase + deliveryFee + taxAmount;
-  return { subtotal, deliveryFee, taxPercent, taxAmount, discount: safeDiscount, total };
+  return { subtotal, deliveryFee, taxPercent, taxAmount, discount: safeDiscount, aiDiscount: safeAiDiscount, total };
 }
 
 // ============ Rich payloads ============
@@ -437,7 +460,12 @@ export async function buildOrderSummaryPayload(
     }
   }
 
-  const pricing = computePricing(draft, general, discount);
+  // تخفیف هوش نخل — فاکتور چت یعنی منشأ AI؛ مبنای شرط و محاسبه، سبد پس از کوپن است
+  // (نمایش در خود کارت فاکتور — ردیف اختصاصی «تخفیف هوش نخل»)
+  const subtotalAfterCoupon = draft.items.reduce((s, i) => s + i.price * i.quantity, 0) - discount;
+  const aiDiscount = computeAiDiscount(general, Math.max(0, subtotalAfterCoupon), "AI");
+
+  const pricing = computePricing(draft, general, discount, aiDiscount);
   return {
     payload: {
       items: draft.items.map((i) => ({
@@ -451,6 +479,8 @@ export async function buildOrderSummaryPayload(
       couponCode,
       couponTitle,
       couponLabel,
+      aiDiscount: pricing.aiDiscount > 0 ? pricing.aiDiscount : undefined,
+      aiDiscountPercent: pricing.aiDiscount > 0 ? general.aiDiscountPercent : undefined,
       deliveryMethod: draft.deliveryMethod ?? "DELIVERY",
       address: draft.address,
       freeDelivery: general.freeDeliveryOver > 0 && pricing.subtotal >= general.freeDeliveryOver,
@@ -461,6 +491,7 @@ export async function buildOrderSummaryPayload(
 
 /** Build the tracking-card payload from a loaded order (pure — no DB access) */
 export function trackingPayloadFromOrder(order: {
+  walletSpend?: number;
   orderNumber: string;
   status: string;
   paymentStatus: string;
@@ -477,6 +508,7 @@ export function trackingPayloadFromOrder(order: {
     status: order.status,
     statusLabel: ORDER_STATUS_LABELS[order.status] ?? order.status,
     paymentStatus: order.paymentStatus,
+    walletSpend: order.walletSpend,
     total: order.total,
     type: order.type,
     createdAt: order.createdAt.toISOString(),
@@ -587,13 +619,16 @@ export async function processChatMessage(
         address: latestOrder.address ?? undefined,
         couponCode: latestOrder.couponCode ?? undefined,
       };
-      await db.order.update({
-        where: { id: latestOrder.id },
+      const canceled = await db.order.updateMany({
+        where: { id: latestOrder.id, paymentStatus: { not: "PAID" }, status: { in: ["PAYMENT_FAILED", "PENDING_PAYMENT"] }, verifyAuthority: null },
         data: { status: "CANCELED" },
       });
+      if (!canceled.count) throw new Error("وضعیت سفارش تغییر کرده است");
       await db.orderStatusLog.create({
         data: { orderId: latestOrder.id, status: "CANCELED", note: "بازگشت به ویرایش در هوش نخل — سفارش پرداخت‌نشده بود" },
       });
+      // اگر از کیف پول برای این سفارش پرداخت شده بود، بلافاصله به کیف پول برمی‌گردد
+      // (سفارش لغو شد و فاکتور جدید در ویرایش ساخته می‌شود)
       restoredFromOrder = true;
     }
   }
@@ -689,13 +724,13 @@ export async function processChatMessage(
   }
 
   // ---------- 2.5) Anti-hallucination filter + safety net for ADD_ITEM ----------
+  // رزولوشن قطعی قصد سفارش — تنها منبع حقیقت تطبیق (همان الگوریتمی که پارسر
+  // استفاده می‌کند): فقط بهترین تطبیق هر عبارت زنده می‌ماند و اکوها حذف می‌شوند.
   const allMenuItems = categories.flatMap((c) => c.items);
   const normUserMsg = normalizePersian(userMessage);
-  // category hints, e.g. «خورشت‌های ایرانی» → «خورشت» — mentioning the category
-  // plus the item's head word («خورشت قیمه» for «قیمه سیب») is explicit intent
-  const categoryHints = categories
-    .map((c) => normalizePersian(c.name).replace(/( های| ها|های|ها)( ایرانی| کرمان)?$/u, "").trim())
-    .filter((h) => h.length >= 3);
+  const intentResolution = resolveOrderIntent(userMessage, categories);
+  const resolvedIds = new Set(intentResolution.resolved.map((r) => r.item.id));
+
   const isMentioned = (itemName: string): boolean => {
     const n = normalizePersian(itemName);
     // strict word-boundary check on the user's own message
@@ -703,10 +738,10 @@ export async function processChatMessage(
     const tokens = n.split(" ").filter((t) => t.length > 2);
     // token-level fallback (e.g. "کوبیده" for "کباب کوبیده")
     if (tokens.length > 0 && tokens.every((t) => includesWord(normUserMsg, t))) return true;
-    // head word + a matching category hint («خورشت قیمه» → «قیمه سیب»)
-    const head = tokens[0] ?? "";
-    if (head.length >= 3 && includesWord(normUserMsg, head) && categoryHints.some((h) => includesWord(normUserMsg, h))) {
-      return true;
+    // resolved by the deterministic best-match semantics («چلو جوجه» → «چلو جوجه کباب»)
+    if (resolvedIds.size > 0) {
+      const item = allMenuItems.find((i) => i.name === itemName);
+      if (item && resolvedIds.has(item.id)) return true;
     }
     return false;
   };
@@ -721,8 +756,8 @@ export async function processChatMessage(
   // Safety net: items the user clearly ordered/removed but AI missed → merge
   // deterministically. Runs at EVERY stage — the user may edit the order even
   // after the invoice was issued (confirmation) or re-open an unpaid order.
+  const det = deterministicParse(userMessage, currentStage, categories, draft);
   {
-    const det = deterministicParse(userMessage, currentStage, categories, draft);
     const aiTouchedIds = new Set(
       actions
         .filter((a) => a.type === "ADD_ITEM" || a.type === "REMOVE_ITEM")
@@ -736,6 +771,19 @@ export async function processChatMessage(
         actions.push(a);
       }
     }
+  }
+
+  // ابهام قطعی (مجموعهٔ توکن یکسان، مثل «یه نوشابه» با دو برند موجود): نه مدل
+  // آیتم درستی اضافه کرد و نه پارسر — سوال شفاف‌سازیِ پارسر پاسخ نهایی می‌شود
+  // تا کاربر دقیق بگوید کدام را می‌خواهد (به‌جای اضافه‌شدن هر دو!).
+  if (
+    det.ambiguous &&
+    det.ambiguous.length > 0 &&
+    !actions.some((a) => a.type === "ADD_ITEM") &&
+    !isMenuQuestion(userMessage)
+  ) {
+    replyText = det.reply ?? replyText;
+    usedFallback = true;
   }
 
   // ---------- 2.6b) Stage-navigation safety net ----------
@@ -755,7 +803,6 @@ export async function processChatMessage(
   // The AI sometimes confirms in text ("invoice ready!") but forgets the
   // SET_DELIVERY / SET_ADDRESS action — catch those deterministically.
   if (!actions.some((a) => a.type === "SET_DELIVERY") && !draft.deliveryMethod) {
-    const det = deterministicParse(userMessage, currentStage, categories, draft);
     const detDelivery = det.actions.find((a) => a.type === "SET_DELIVERY");
     if (detDelivery) {
       actions = [...actions, detDelivery];
@@ -768,7 +815,6 @@ export async function processChatMessage(
     // any stage — the model often confirms the address in text but forgets
     // the action; the parser's conservative looksLikeAddress guard protects
     // against false positives (food mentions never count as addresses)
-    const det = deterministicParse(userMessage, currentStage, categories, draft);
     const detAddr = det.actions.find((a) => a.type === "SET_ADDRESS");
     if (detAddr) {
       actions = [...actions, detAddr];

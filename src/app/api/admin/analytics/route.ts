@@ -48,11 +48,11 @@ export async function GET(req: Request) {
 
     const [paidOrders, allOrders, coupons] = await Promise.all([
       db.order.findMany({
-        where: { paymentStatus: "PAID", createdAt: { gte: start } },
+        where: { paymentStatus: "PAID", status: { not: "CANCELED" }, createdAt: { gte: start } },
         select: {
           total: true,
           taxAmount: true,
-          discount: true,
+          discount: true, aiDiscount: true, source: true, checkoutKey: true,
           deliveryFee: true,
           couponCode: true,
           createdAt: true,
@@ -71,7 +71,7 @@ export async function GET(req: Request) {
     // ---- KPIs (paid orders only) ----
     const totalRevenue = paidOrders.reduce((s, o) => s + o.total, 0);
     const totalVat = paidOrders.reduce((s, o) => s + o.taxAmount, 0);
-    const totalDiscount = paidOrders.reduce((s, o) => s + o.discount, 0);
+    const totalDiscount = paidOrders.reduce((s, o) => s + o.discount + o.aiDiscount, 0);
     const deliveryRevenue = paidOrders.reduce((s, o) => s + o.deliveryFee, 0);
     const totalItemsSold = paidOrders.reduce(
       (s, o) => s + o.items.reduce((x, i) => x + i.quantity, 0),
@@ -105,7 +105,7 @@ export async function GET(req: Request) {
         label: `${toPersianDigits(j.jd)} ${jalaliMonthName(j.jm)}`,
         revenue: dayOrders.reduce((s, o) => s + o.total, 0),
         orders: dayOrders.length,
-        discount: dayOrders.reduce((s, o) => s + o.discount, 0),
+        discount: dayOrders.reduce((s, o) => s + o.discount + o.aiDiscount, 0),
       });
     }
 
@@ -142,7 +142,7 @@ export async function GET(req: Request) {
     let cartOrders = 0;
     let cartRevenue = 0;
     for (const o of paidOrders) {
-      if (o.statusLogs[0]?.note === CART_NOTE) {
+      if (o.checkoutKey ? o.source === "CART" : o.statusLogs[0]?.note === CART_NOTE) {
         cartOrders++;
         cartRevenue += o.total;
       } else {

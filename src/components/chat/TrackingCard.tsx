@@ -20,12 +20,14 @@ import {
   Check,
   Hourglass,
   ShoppingCart,
+  Wallet,
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
 export interface TrackingPayload {
+  walletSpend?: number; archived?: boolean; verifying?: boolean;
   orderNumber: string;
   status: string;
   statusLabel: string;
@@ -67,12 +69,19 @@ export function TrackingCard({
   /** «تکرار همین سفارش» — یک‌کلیک از کارت رهگیری؛ Promise<boolean> = موفقیت */
   onReorder?: (orderNumber: string) => Promise<boolean>;
 }) {
-  const { setView, setPaymentSimulation } = useAppStore();
+  const { siteSettings, bumpChat, setView, setPaymentSimulation, user, refreshUser } = useAppStore();
   const [retrying, setRetrying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [reordering, setReordering] = useState(false);
+  const [useWallet, setUseWallet] = useState(false);
   const failed = payload.status === "PAYMENT_FAILED" || payload.paymentStatus === "FAILED";
   const unpaid = !!payload.unpaid && !failed;
+
+  const walletBalance = user?.walletBalance ?? 0;
+  const held = unpaid ? (payload.walletSpend ?? 0) : 0;
+  const walletUsable = failed && !!siteSettings.walletEnabled && walletBalance > 0;
+  const walletApplied = useWallet && walletUsable ? Math.min(walletBalance, payload.total) : 0;
+  const payableAfterWallet = Math.max(0, payload.total - held - walletApplied);
 
   const stepIndex = STEP_INDEX[payload.status] ?? 0;
   const progress = failed ? 100 : payload.status === "DELIVERED" ? 100 : Math.max(5, ((stepIndex + 1) / STEPS.length) * 100);
@@ -83,14 +92,27 @@ export function TrackingCard({
       orderId: string;
       orderNumber: string;
       total: number;
+      payable?: number;
+      walletPaid?: boolean;
+      walletSpend?: number;
       authority: string;
       simulated: boolean;
       paymentUrl?: string;
-    }>("/api/payment/request", { body: { retry: true } });
+    }>("/api/payment/request", { body: { retry: true, orderNumber: payload.orderNumber, expectedTotal: payload.total, expectedWallet: held + walletApplied, useWallet: useWallet && walletUsable } });
     setRetrying(false);
 
     if (!res.success) {
+      void refreshUser();
+      bumpChat();
       toast.error(res.error ?? "خطا در ایجاد پرداخت مجدد");
+      return;
+    }
+    if (res.walletSpend && res.walletSpend > 0) {
+      void refreshUser(); // موجودی کیف پول خرج شد — هدر کاربر به‌روز شود
+    }
+    if (res.walletPaid) {
+      useAppStore.getState().setPaymentResult({ status: "success", orderNumber: res.orderNumber });
+      bumpChat();
       return;
     }
     if (res.simulated) {
@@ -99,6 +121,7 @@ export function TrackingCard({
         authority: res.authority,
         orderNumber: res.orderNumber,
         total: res.total,
+        payable: res.payable ?? res.total,
       });
     } else if (res.paymentUrl) {
       window.location.href = res.paymentUrl;
@@ -129,6 +152,9 @@ export function TrackingCard({
     }
   };
 
+  if (payload.archived && (failed || unpaid)) return <p className="text-xs">فاکتور قبلی {payload.orderNumber} — وضعیت فعلی را در سفارش‌ها بررسی کنید.</p>;
+  if (payload.status === "CANCELED") return <p>سفارش {payload.orderNumber} لغو شد.</p>;
+  if (payload.verifying) return <p>تأیید پرداخت {payload.orderNumber} در حال بررسی است. دوباره پرداخت نکنید.</p>;
   const headerTone = failed
     ? "bg-destructive/90 text-white"
     : unpaid
@@ -167,7 +193,7 @@ export function TrackingCard({
                   <b className="text-destructive">پرداخت سفارش ناموفق بود.</b>
                   <br />
                   <span className="text-muted-foreground">
-                    {payload.paymentError ?? "به دلیل خطای درگاه، مبلغ از حساب شما کسر نشده است. می‌توانید دوباره پرداخت کنید."}
+                    {payload.paymentError ?? "پیش از تلاش دوباره وضعیت پرداخت را بررسی کنید."}
                   </span>
                 </>
               ) : (
@@ -180,6 +206,50 @@ export function TrackingCard({
                 </>
               )}
             </div>
+            {/* کیف پول — سوییچ خرج‌کردن موجودی در پرداخت مجدد */}
+            {held > 0 && <p className="text-xs">اعتبار رزروشده: {formatToman(held)}؛ در صورت رها کردن پرداخت تا حدود ۳۰ دقیقه آزاد می‌شود.</p>}
+            {walletUsable && (
+              <div className="rounded-xl border border-gold/30 bg-gold/5 p-2.5">
+                <label className="flex cursor-pointer items-center justify-between gap-2" htmlFor="retry-use-wallet">
+                  <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-bold">
+                    <Wallet className="h-4 w-4 shrink-0 text-gold" />
+                    استفاده از کیف پول
+                    <span className="shrink-0 rounded-full bg-gold/15 px-1.5 py-0.5 text-[10px] font-bold text-gold-foreground">
+                      {formatToman(walletBalance)}
+                    </span>
+                  </span>
+                  <input
+                    id="retry-use-wallet"
+                    type="checkbox"
+                    className="sr-only"
+                    checked={useWallet}
+                    onChange={(e) => setUseWallet(e.target.checked)}
+                  />
+                  <span
+                    aria-hidden
+                    className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${useWallet ? "bg-gold" : "bg-muted-foreground/30"}`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${useWallet ? "right-0.5" : "right-[calc(100%-1.375rem)]"}`}
+                    />
+                  </span>
+                </label>
+                {useWallet && (
+                  <div className="mt-2 space-y-1 border-t border-gold/20 pt-2 text-[12px]">
+                    <div className="flex items-center justify-between font-bold text-gold-foreground">
+                      <span>کسر از کیف پول</span>
+                      <span dir="ltr">−{formatToman(walletApplied)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>پرداخت از درگاه {payableAfterWallet === 0 ? "لازم نیست" : ""}</span>
+                      <span className="font-black text-primary">
+                        {payableAfterWallet === 0 ? "پرداخت کامل از کیف پول 🎉" : formatToman(payableAfterWallet)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             <Button
               className={cn("w-full font-bold", unpaid && "bg-amber-600 text-white shadow-lg shadow-amber-600/25 hover:bg-amber-700")}
               variant={failed ? "outline" : "default"}
@@ -187,7 +257,7 @@ export function TrackingCard({
               disabled={retrying}
             >
               {retrying ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <CreditCard className="ml-2 h-4 w-4" />}
-              پرداخت مجدد ({formatToman(payload.total)})
+              {unpaid ? "ادامه پرداخت" : "پرداخت مجدد"} ({formatToman(payableAfterWallet)})
             </Button>
           </div>
         ) : (

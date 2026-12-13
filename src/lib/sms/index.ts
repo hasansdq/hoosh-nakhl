@@ -527,7 +527,8 @@ async function sendSmsIr(
   settings: SMSSettings,
   to: string,
   text: string,
-  code: string
+  code: string,
+  rapidOnly = false
 ): Promise<SmsResult> {
   const localPhone = toLocalPhone(to);
   try {
@@ -541,7 +542,7 @@ async function sendSmsIr(
     };
 
     // If templateId configured -> use verify endpoint (best for OTP)
-    if (settings.smsirTemplateId) {
+    if (!rapidOnly && settings.smsirTemplateId) {
       const res = await fetch("https://api.sms.ir/v1/send/verify", {
         method: "POST",
         headers,
@@ -655,4 +656,30 @@ export async function testSmsProvider(settings: SMSSettings): Promise<SmsResult>
     };
   }
   return { success: false, provider: "none", error: "هیچ سرویس‌دهنده‌ای انتخاب نشده است" };
+}
+
+// ============ Generic SMS (پیامک‌های غیر-OTP — مثل اطلاع‌رسانی کش‌بک) ============
+
+/**
+ * ارسال پیامک متنی عمومی از سرویس‌دهندهٔ پیکربندی‌شدهٔ فعلی.
+ * برخلاف OTP، از پترن/تمپلیت استفاده نمی‌کند — متن کامل سمت سرور ساخته می‌شود
+ * (مثلاً قالب پیامک کش‌بک با متغیرهای {amount}/{balance}/{orderNumber}).
+ *
+ * اگر سرویس‌دهنده‌ای پیکربندی نشده باشد (none) یا حالت توسعه فعال باشد،
+ * ارسال واقعی انجام نمی‌شود و devMode=true برمی‌گردد — جریان اصلی هرگز نمی‌شکند.
+ */
+export async function sendGenericSms(settings: SMSSettings, to: string, text: string): Promise<SmsResult> {
+  if (settings.provider === "none") {
+    return { success: true, provider: "none", devMode: true };
+  }
+  if (settings.devMode) {
+    return { success: true, provider: settings.provider, devMode: true };
+  }
+  if (settings.provider === "melipayamak") {
+    return sendMelipayamak(settings, to, text);
+  }
+  if (settings.provider === "smsir") {
+    return sendSmsIr(settings, to, text, "", true);
+  }
+  return { success: true, provider: "none", devMode: true };
 }

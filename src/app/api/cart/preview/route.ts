@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { ok, fail, requireUser } from "@/lib/api";
-import { getSettings, type GeneralSettings } from "@/lib/settings";
+import { getSettings, type GeneralSettings, type CashbackSettings } from "@/lib/settings";
 import { isDinnerShiftNow } from "@/lib/hours";
 import { computePricing } from "@/lib/chat/engine";
 import { checkCoupon } from "@/lib/coupons";
@@ -73,6 +73,9 @@ export async function POST(req: NextRequest) {
     }
 
     const general = await getSettings<GeneralSettings>("general");
+    const cashbackSettings = await getSettings<CashbackSettings>("cashback");
+    // موجودی کیف پول برای نمایش سوییچ «استفاده از کیف پول» در تسویه سبد
+    const walletUser = await db.user.findUnique({ where: { id: user.id }, select: { walletBalance: true } });
 
     // ---- آیتم‌های «فقط شیفت شب» وقتی شیفت شب باز نیست (نمایش هشدار در فاکتور سبد) ----
     const shiftBlockedItems = isDinnerShiftNow(general.businessHours)
@@ -131,6 +134,8 @@ export async function POST(req: NextRequest) {
       minOrderAmount: general.minOrderAmount,
       belowMinOrder:
         general.minOrderAmount > 0 && pricing.subtotal > 0 && pricing.subtotal < general.minOrderAmount,
+      walletBalance: walletUser?.walletBalance ?? 0,
+      walletEnabled: cashbackSettings.walletEnabled,
     });
   } catch (e) {
     console.error("cart preview error:", e);

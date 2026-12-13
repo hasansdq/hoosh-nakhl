@@ -27,6 +27,7 @@ const NextResponse={json:(body,init)=>Response.json(body,init)};
 let settings={enabled:true,requireKey:true,apiKey:''};
 const user={id:'u',phone:'989123456789',firstName:'Customer',baranCustomerId:null};
 const records=[1,2].map(n=>({id:'o'+n,user:{...user},baranFactorNumber:null,createdAt:new Date(),items:[],paymentStatus:'PAID',total:1000}));
+Object.assign(records[0],{discount:100,aiDiscount:150,walletSpend:300,subtotal:1250});
 let factor=1000, customer=500000;
 const db={
   order:{
@@ -52,6 +53,10 @@ assert.equal(response.status,200);
 const result=await response.json();
 assert.equal(result.BaranStatus,1,JSON.stringify(result));
 assert.equal(result.LstOrderModel.length,2);
+assert.equal(result.LstOrderModel[0].DiscountAmount,100);
+assert.equal(result.LstOrderModel[0].TotalDiscountAmount,150);
+assert.equal(result.LstOrderModel[0].CustomerClubAmount,300);
+assert.equal(result.LstOrderModel[0].FinalAmount,1000);
 assert.equal(result.LstOrderModel[0].CustomerId,result.LstOrderModel[1].CustomerId);
 assert.ok(result.LstOrderModel[0].CustomerId>500000);
 assert.deepEqual((await (await baran.handleGetOrders(req)).json()).LstOrderModel.map(o=>o.FactorNumber),result.LstOrderModel.map(o=>o.FactorNumber));
@@ -79,6 +84,7 @@ const payDb={
 let tail=Promise.resolve();payDb.$transaction=fn=>{const p=tail.then(()=>fn(payDb));tail=p.catch(()=>{});return p;};
 const callback=await load('src/app/api/payment/callback/route.ts',{
  db:payDb,getSettings:async()=>({}),zarinpalVerify:async()=>({success:true,refId:123}),
+ grantOrderCashback:async()=>({amount:0,balance:0}),refundWalletSpendForOrder:async()=>false,
  notifyAdmins:async()=>{throw Error('notification offline');},notifyCustomer:async()=>{},notifyChatPaymentSuccess:async()=>{},notifyChatPaymentFailed:async()=>{},
  publicUrl:(_req,path)=>'https://example.test'+path,
 });
@@ -88,3 +94,105 @@ assert.equal(paidTransitions,1);assert.equal(logs,1);assert.equal(coupon,1);asse
 await callback.GET({url:'https://example.test/api/payment/callback?Authority=new-authority&Status=NOK'});
 assert.equal(order.paymentStatus,'PAID');
 console.log('PASS: old-authority callback resolves, concurrent callbacks account once, failed notifications/cancellation do not downgrade paid orders');
+
+let attempt,verified=[],verifiedSuccess=true;
+const split={...order,id:'split',total:100000,walletSpend:30000,paymentStatus:'PENDING',status:'PENDING_PAYMENT',
+  paymentAuthority:null,verifyAuthority:null,couponCode:null};
+const splitDb={...payDb,paymentAttempt:{
+  create:async({data})=>{attempt=data},findUnique:async()=>attempt
+},order:{
+  findFirst:async()=>({...split}),findUniqueOrThrow:async()=>({...split,items:[],statusLogs:[]}),
+  updateMany:async({where,data})=>{
+    if(where.OR && split.verifyAuthority) return {count:0};
+    for (const [k,v] of Object.entries(where)){
+      if (k==='OR') continue;
+      if (v && typeof v==='object' ? split[k]===v.not : split[k]!==v) return {count:0};
+    }
+    Object.assign(split,data);
+    return {count:1};
+  }
+}};
+const attempts=await load('src/lib/payment/attempts.ts',{db:splitDb});
+await attempts.recordPaymentAttempt('split','authority-2',{merchantId:'merchant',sandbox:false},70000,30000);
+assert.equal(attempt.amountToman,70000);
+const cb=await load('src/app/api/payment/callback/route.ts',{
+ db:splitDb,getSettings:async()=>({}),zarinpalVerify:async(_,params)=>{
+   verified.push(params.amountToman); return {success:verifiedSuccess,refId:123};
+ },
+ grantOrderCashback:async()=>null,notifyAdmins:async()=>{},notifyCustomer:async()=>{},
+ notifyChatPaymentSuccess:async()=>{},notifyChatPaymentFailed:async()=>{},
+ publicUrl:(_req,path)=>'https://example.test'+path,
+});
+const send=(a='authority-2',s='OK')=>cb.GET({url:'https://example.test/api/payment/callback?Authority='+a+'&Status='+s});
+await send('old-authority');
+assert.equal(verified.length,0);
+split.status='CANCELED';
+await send();
+assert.equal(verified.length,0);
+split.status='PENDING_PAYMENT';
+await Promise.all([send(),send()]);
+assert.deepEqual(verified,[70000]);
+assert.equal(split.paymentStatus,'PAID');
+Object.assign(split,{paymentStatus:'PENDING',status:'PENDING_PAYMENT',verifyAuthority:null});
+verifiedSuccess=false;
+await send();
+await send('authority-2','NOK');
+assert.equal(split.paymentStatus,'PENDING');
+assert.equal(split.verifyAuthority,'authority-2');
+assert.equal((await cb.POST({headers:new Headers()})).status,403);
+console.log('PASS: split amount, stale and canceled attempts, duplicate callback and uncertain verification');
+const wallet=await load('src/lib/wallet.ts');
+const base=wallet.computeCashbackBase({subtotal:100000,discount:10000,aiDiscount:10000},
+ [{menuItemId:'m1',lineTotal:60000},{menuItemId:'m2',lineTotal:40000}],new Map([['m2','x']]),['x']);
+assert.equal(base,48000);
+assert.equal(wallet.computeCashbackAmount(base,{percent:10,maxPerOrder:4000}),4000);
+console.log('PASS: cashback exclusions, stacked discounts, cap');
+
+const engine=await load('src/lib/chat/engine.ts');
+for(const channel of ['cart/checkout','payment/request','retry']){
+ for(const available of [0,30000,120000]){
+  const isAi=channel==='payment/request';
+  const total=isAi?90000:100000;
+  const expectedWallet=Math.min(total,available);
+  const draft={deliveryMethod:'PICKUP',items:[{itemId:'m',quantity:1,price:100000,name:'meal'}]};
+  const create={id:'u',phone:'09',walletBalance:available};
+  let active={id:'x',orderNumber:'NK',walletSpend:0,paymentAuthority:null,verifyAuthority:null,
+   paymentStatus:'FAILED',status:'PAYMENT_FAILED',items:[],total,user:create,userId:'u'};
+  let sent,stored,paid=0;
+  const mock={
+   user:{findUnique:async()=>create},
+   menuItem:{findMany:async()=>[{id:'m',price:100000,name:'meal',isAvailable:true,category:{dinnerOnly:false}}]},
+   orderItem:{createMany:async()=>({count:1}),findMany:async()=>[]},
+   orderStatusLog:{create:async()=>{}},
+   chatSession:{findFirst:async()=>({id:'s',orderId:'x',draft:JSON.stringify(draft)}),updateMany:async()=>({count:1})},
+   paymentAttempt:{create:async({data})=>{stored=data}},
+   order:{
+    create:async({data})=>Object.assign(active,data),
+    findFirst:async()=>({...active}),findUniqueOrThrow:async()=>({...active,statusLogs:[]}),
+    findUnique:async()=>({...active}),
+    updateMany:async({data})=>{Object.assign(active,data);if(data.paymentStatus==='PAID')paid++;return {count:1}}
+   }
+  };
+  const full=await load('src/lib/payment/wallet-paid.ts',{db:mock,grantOrderCashback:async()=>null,notifyAdmins:async()=>{},notifyCustomer:async()=>{},notifyChatPaymentSuccess:async()=>{}});
+  const route=await load('src/app/api/'+(channel==='retry'?'payment/request':channel)+'/route.ts',{
+   db:mock,requireUser:async()=>create,rateLimit:()=>({ok:true}),isOpenNow:()=>true,isDinnerShiftNow:()=>true,
+   getSettings:async()=>({taxPercent:0,minOrderAmount:0,deliveryFee:0,aiDiscountEnabled:true,
+     aiDiscountPercent:10,aiDiscountMinOrder:0,walletEnabled:true,merchantId:'test'}),
+   getPublicOrigin:()=> 'https://example.test',logAudit:async()=>{},notifyChatPaymentPending:async()=>{},
+   parseDraft:engine.parseDraft,computePricing:engine.computePricing,computeAiDiscount:engine.computeAiDiscount,
+   ...(await load('src/lib/payment/attempts.ts',{db:mock})),...full,
+   spendWalletForOrder:(await load('src/lib/wallet.ts',{db:mock})).spendWalletForOrder,
+   zarinpalRequest:async(_,args)=>{sent=args.amountToman;return {success:true,authority:'example'}},
+   ok:data=>({...data,success:true}),fail:error=>({success:false,error})
+  });
+  const reply=await route.POST({json:async()=>({...draft,retry:channel==='retry',orderNumber:'NK',expectedTotal:total,
+    expectedWallet,useWallet:available>0})});
+  assert.ok(reply.success,channel+': '+reply.error);
+  if(expectedWallet===total){
+    assert.equal(paid,1);assert.equal(reply.walletPaid,true);assert.equal(sent,undefined);
+  }else{
+    assert.equal(sent,total-expectedWallet);assert.equal(stored.amountToman,sent);assert.equal(stored.walletPart,expectedWallet);
+  }
+ }
+}
+console.log('PASS: 9 checkout paths (cart, AI discount, retry × bank, split, full wallet)');

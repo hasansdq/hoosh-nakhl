@@ -26,7 +26,8 @@ import { formatToman, formatJalali, toPersianDigits, formatPhone, timeAgo } from
 import {
   Users, Search, ChevronLeft, Ban, CheckCircle2, Mail, Phone, Calendar, ShoppingBag,
   MapPin, Star, MessageCircle, Heart, FileText, Save, ShieldCheck, Wallet,
-  TrendingUp, ClipboardList, Loader2, GraduationCap, IdCard,
+  TrendingUp, ClipboardList, Loader2, GraduationCap, IdCard, Coins,
+  ArrowDownLeft, ArrowUpRight,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -76,6 +77,20 @@ interface UserDetail {
   note: string | null;
   baranCustomerId: number | null;
   studentCode: string | null;
+  walletBalance: number;
+  wallet: {
+    balance: number;
+    transactions: {
+      id: string;
+      type: string;
+      amount: number;
+      balanceAfter: number;
+      orderId: string | null;
+      note: string | null;
+      adminUsername: string | null;
+      createdAt: string;
+    }[];
+  };
   studentVerification: {
     status: string;
     studentNumber: string;
@@ -130,6 +145,14 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   PAYMENT_FAILED: "خطای پرداخت",
 };
 
+const WALLET_TX_LABELS: Record<string, string> = {
+  CASHBACK: "کش‌بک سفارش",
+  SPEND: "پرداخت از کیف پول",
+  REFUND: "بازگشت به کیف پول",
+  ADMIN_ADJUST: "تنظیم توسط مدیر",
+  CASHBACK_REVERSE: "بازپس‌گیری کش‌بک",
+};
+
 export function UsersManager({ initialFilter }: { initialFilter?: string } = {}) {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -181,7 +204,7 @@ export function UsersManager({ initialFilter }: { initialFilter?: string } = {})
     }
   }, []);
 
-  const openDetail = async (u: UserRow) => {
+  const openDetail = async (u: UserRow | UserDetail) => {
     setDetailLoading(true);
     setDetail(null);
     const res = await api<{ user: UserDetail }>(`/api/admin/users/${u.id}`);
@@ -317,7 +340,7 @@ export function UsersManager({ initialFilter }: { initialFilter?: string } = {})
             </div>
           )}
           {detail && (
-            <UserDossier detail={detail} onToggleBlock={() => toggleBlock(detail)} onSaved={(note) => setDetail({ ...detail, note })} />
+            <UserDossier detail={detail} onToggleBlock={() => toggleBlock(detail)} onSaved={(note) => setDetail({ ...detail, note })} onRefresh={() => openDetail(detail)} />
           )}
         </DialogContent>
       </Dialog>
@@ -330,15 +353,41 @@ function UserDossier({
   detail,
   onToggleBlock,
   onSaved,
+  onRefresh,
 }: {
   detail: UserDetail;
   onToggleBlock: () => void;
   onSaved: (note: string) => void;
+  /** رفرش کامل پرونده (مثلاً بعد از تغییر موجودی کیف پول) */
+  onRefresh: () => void;
 }) {
   const [noteDraft, setNoteDraft] = useState(detail.note ?? "");
   const [savingNote, setSavingNote] = useState(false);
+  const [walletAmount, setWalletAmount] = useState("");
+  const [walletNote, setWalletNote] = useState("");
+  const operation = useRef({ key: "", id: "" });
+  const [walletBusy, setWalletBusy] = useState<false | "credit" | "debit">(false);
   const fullName = `${detail.firstName ?? ""} ${detail.lastName ?? ""}`.trim() || "کاربر نخل";
   const s = detail.stats;
+
+  const adjustWallet = async (sign: 1 | -1) => {
+    const amount = Number(walletAmount);
+    if (!amount || amount <= 0) return;
+    const key = JSON.stringify([detail.id, sign * amount, walletNote]);
+    if (operation.current.key !== key) operation.current = { key, id: crypto.randomUUID() };
+    setWalletBusy(sign === 1 ? "credit" : "debit");
+    const res = await api<{ message: string }>(`/api/admin/users/${detail.id}/wallet`, {
+      method: "POST",
+      body: { requestId: operation.current.id, amount: sign * amount, note: walletNote.trim() || undefined },
+    });
+    setWalletBusy(false);
+    if (!res.success) return toast.error(res.error ?? "خطا در تنظیم کیف پول");
+    toast.success(res.message ?? "کیف پول به‌روز شد ✅");
+    setWalletAmount("");
+    operation.current.key = "";
+    setWalletNote("");
+    onRefresh();
+  };
 
   const saveNote = async () => {
     setSavingNote(true);
@@ -467,6 +516,83 @@ function UserDossier({
             {s.lastOrderAt && <span>آخرین سفارش: <b className="text-foreground">{formatJalali(s.lastOrderAt, true)}</b></span>}
           </div>
         )}
+
+        {/* ---- کیف پول کاربر — موجودی + تنظیم دستی + گردش ---- */}
+        <div className="rounded-2xl border border-primary/25 bg-primary/5 p-3.5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-extrabold text-primary">
+              <Coins className="h-4.5 w-4.5" />
+              کیف پول مشتری
+            </div>
+            <div className="text-base font-black text-primary">{formatToman(detail.wallet.balance)}</div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto_auto]">
+            <div className="space-y-1">
+              <label htmlFor="wallet-amount" className="text-[10px] font-bold text-muted-foreground">مبلغ (تومان)</label>
+              <Input
+                id="wallet-amount"
+                dir="ltr"
+                inputMode="numeric"
+                value={walletAmount}
+                onChange={(e) => setWalletAmount(e.target.value.replace(/\D/g, ""))}
+                placeholder="50000"
+                className="h-9 rounded-xl text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="wallet-note" className="text-[10px] font-bold text-muted-foreground">یادداشت داخلی (فقط مدیر)</label>
+              <Input
+                id="wallet-note"
+                value={walletNote}
+                onChange={(e) => setWalletNote(e.target.value)}
+                placeholder="جبران تخفیف مناسبتی و…"
+                className="h-9 rounded-xl text-sm"
+              />
+            </div>
+            <Button
+              size="sm"
+              disabled={!!walletBusy || !walletAmount || Number(walletAmount) <= 0}
+              onClick={() => adjustWallet(1)}
+              className="h-9 self-end rounded-xl bg-emerald-600 font-bold text-white hover:bg-emerald-700"
+            >
+              {walletBusy === "credit" ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <ArrowUpRight className="ml-1 h-4 w-4" />}
+              شارژ
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!!walletBusy || !walletAmount || Number(walletAmount) <= 0}
+              onClick={() => adjustWallet(-1)}
+              className="h-9 self-end rounded-xl border-rose-500/40 font-bold text-rose-600 hover:bg-rose-500/10 hover:text-rose-700"
+            >
+              {walletBusy === "debit" ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <ArrowDownLeft className="ml-1 h-4 w-4" />}
+              کسر
+            </Button>
+          </div>
+
+          {detail.wallet.transactions.length > 0 && (
+            <div className="mt-3 max-h-40 space-y-1 overflow-y-auto pl-1">
+              {detail.wallet.transactions.map((t) => {
+                const credit = t.amount > 0;
+                return (
+                  <div key={t.id} className="flex items-center gap-2 rounded-lg bg-background/70 px-2.5 py-1.5 text-[11px]">
+                    <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${credit ? "bg-emerald-500/15 text-emerald-600" : "bg-rose-500/15 text-rose-600"}`}>
+                      {credit ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownLeft className="h-3.5 w-3.5" />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                      {WALLET_TX_LABELS[t.type] ?? t.type}
+                      {t.note ? <span className="text-foreground/70"> — {t.note}</span> : null}
+                    </span>
+                    <span className={`shrink-0 font-black tabular-nums ${credit ? "text-emerald-600" : "text-rose-600"}`} dir="ltr">
+                      {credit ? "+" : "−"}{formatToman(Math.abs(t.amount))}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* activity tabs */}
         <Tabs defaultValue="orders">

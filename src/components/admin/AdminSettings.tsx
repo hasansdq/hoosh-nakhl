@@ -37,6 +37,10 @@ import {
   Moon,
   Clock3,
   UtensilsCrossed,
+  Wallet,
+  Coins,
+  Bell,
+  Sparkle,
 } from "lucide-react";
 import { toPersianDigits } from "@/lib/fa";
 import { CategoryIcon } from "@/components/CategoryIcon";
@@ -855,6 +859,20 @@ interface GeneralSettings {
   instagram: string;
   telegram: string;
   aboutText: string;
+  aiDiscountEnabled: boolean;
+  aiDiscountPercent: number;
+  aiDiscountMinOrder: number;
+}
+
+interface CashbackSettings {
+  enabled: boolean;
+  percent: number;
+  excludedCategoryIds: string[];
+  minOrderTotal: number;
+  maxPerOrder: number;
+  walletEnabled: boolean;
+  smsNotify: boolean;
+  smsTemplate: string;
 }
 
 /** تایم‌پیکر HH:MM — دو دراپ‌داون ساعت/دقیقه با ارقام فارسی */
@@ -1141,6 +1159,55 @@ function GeneralSettingsTab() {
           </div>
         </div>
 
+        {/* تخفیف هوش نخل — ویژهٔ سفارش‌های ثبت‌شده از چت */}
+        <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
+              <Sparkle className="h-4.5 w-4.5" />
+              تخفیف هوش نخل 🌴 — ویژهٔ سفارش از گفتگو
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold text-muted-foreground">فعال‌سازی</span>
+              <Switch
+                checked={settings.aiDiscountEnabled}
+                onCheckedChange={(v) => setSettings({ ...settings, aiDiscountEnabled: v })}
+                aria-label="فعال‌سازی تخفیف هوش نخل"
+              />
+            </div>
+          </div>
+          <p className="mb-3 text-[11px] leading-5 text-muted-foreground">
+            وقتی فعال باشد، مشتری‌هایی که سفارششان را با گفتگوی «هوش نخل» ثبت کنند (نه سبد دستی سایت)، به شرط رسیدن
+            سبد به حداقل مبلغ، در لحظهٔ صدور فاکتور به‌طور خودکار این تخفیف را می‌گیرند — ردیف آن در فاکتور چت با عنوان
+            «تخفیف هوش نخل» نمایش داده می‌شود.
+          </p>
+          <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${settings.aiDiscountEnabled ? "" : "opacity-50"}`}>
+            <div className="space-y-1.5">
+              <Label>درصد تخفیف</Label>
+              <Input
+                dir="ltr"
+                type="number"
+                min={0}
+                max={50}
+                value={settings.aiDiscountPercent}
+                disabled={!settings.aiDiscountEnabled}
+                onChange={(e) => setSettings({ ...settings, aiDiscountPercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)) })}
+                className="rounded-xl"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>حداقل مبلغ سبد (تومان)</Label>
+              <Input
+                dir="ltr"
+                value={settings.aiDiscountMinOrder}
+                disabled={!settings.aiDiscountEnabled}
+                onChange={(e) => setSettings({ ...settings, aiDiscountMinOrder: Number(e.target.value.replace(/\D/g, "")) || 0 })}
+                className="rounded-xl"
+              />
+              <p className="text-[10px] text-muted-foreground">۰ یعنی بدون شرط مبلغ — همهٔ سفارش‌های چت مشمول</p>
+            </div>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label>اینستاگرام (بدون @)</Label>
@@ -1325,6 +1392,280 @@ function DinnerOnlyCategoriesEditor({ businessHours }: { businessHours: Business
   );
 }
 
+// ==================== Cashback & Wallet (کش‌بک و کیف پول) ====================
+
+function CashbackSettingsTab() {
+  const [settings, setSettings] = useState<CashbackSettings | null>(null);
+  const [cats, setCats] = useState<AdminCategoryRow[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const [res, catRes] = await Promise.all([
+      api<{ settings: CashbackSettings }>("/api/admin/settings?group=cashback"),
+      api<{ categories: AdminCategoryRow[] }>("/api/admin/categories"),
+    ]);
+    if (res.success) setSettings(res.settings);
+    if (catRes.success && Array.isArray(catRes.categories)) setCats(catRes.categories);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- async data fetching
+    load();
+  }, [load]);
+
+  const save = async () => {
+    if (!settings) return;
+    if (settings.enabled && settings.percent <= 0) {
+      return toast.error("برای فعال‌سازی کش‌بک، درصد باید بزرگ‌تر از صفر باشد");
+    }
+    setSaving(true);
+    const res = await api("/api/admin/settings", {
+      method: "PUT",
+      body: {
+        group: "cashback",
+        values: {
+          enabled: settings.enabled,
+          percent: Math.max(0, Math.min(50, settings.percent)),
+          excludedCategoryIds: settings.excludedCategoryIds,
+          minOrderTotal: Math.max(0, settings.minOrderTotal),
+          maxPerOrder: Math.max(0, settings.maxPerOrder),
+          walletEnabled: settings.walletEnabled,
+          smsNotify: settings.smsNotify,
+          smsTemplate: settings.smsTemplate,
+        },
+      },
+    });
+    setSaving(false);
+    if (!res.success) return toast.error(res.error ?? "خطا");
+    toast.success("تنظیمات کش‌بک و کیف پول ذخیره شد ✅");
+  };
+
+  if (loading || !settings) return <Skeleton className="h-96 rounded-2xl" />;
+
+  const toggleCategory = (id: string) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      const set = new Set(prev.excludedCategoryIds);
+      if (set.has(id)) set.delete(id);
+      else set.add(id);
+      return { ...prev, excludedCategoryIds: [...set] };
+    });
+  };
+
+  const previewSms = (settings.smsTemplate || "")
+    .replaceAll("{restaurant}", "رستوران نخل")
+    .replaceAll("{orderNumber}", "NK-DEMO")
+    .replaceAll("{amount}", "۱۲٬۵۰۰")
+    .replaceAll("{balance}", "۳۷٬۴۰۰");
+
+  return (
+    <div className="space-y-4">
+      {/* ---- موتور کش‌بک ---- */}
+      <Card className="gap-0 rounded-2xl">
+        <CardHeader className="border-b py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Coins className="h-5 w-5 text-primary" />
+              موتور کش‌بک — بازگشت پول به کیف پول مشتری
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold text-muted-foreground">
+                {settings.enabled ? "فعال" : "غیرفعال"}
+              </span>
+              <Switch
+                checked={settings.enabled}
+                onCheckedChange={(v) => setSettings({ ...settings, enabled: v })}
+                aria-label="فعال‌سازی کش‌بک"
+              />
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4 p-4">
+          <p className="text-[11px] leading-5 text-muted-foreground">
+            بعد از پرداخت موفق هر سفارش، درصدی از مبلغ غذاها (بدون احتساب هزینه پیک و مالیات) به‌صورت خودکار به کیف پول
+            مشتری بازمی‌گردد. مبنای محاسبه فقط اقلام دسته‌های <b className="text-foreground">مشمول</b> است و تخفیف‌ها به نسبت اعمال می‌شوند.
+          </p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label>درصد کش‌بک</Label>
+              <Input
+                dir="ltr"
+                type="number"
+                min={0}
+                max={50}
+                value={settings.percent}
+                onChange={(e) => setSettings({ ...settings, percent: Math.max(0, Math.min(50, Number(e.target.value) || 0)) })}
+                className="rounded-xl"
+              />
+              <p className="text-[10px] text-muted-foreground">۱ تا ۵۰ درصد — مثال: ۳٪ یعنی سفارش ۴۰۰٬۰۰۰ تومانی = ۱۲٬۰۰۰ تومان کش‌بک</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label>سقف کش‌بک هر سفارش (تومان)</Label>
+              <Input
+                dir="ltr"
+                value={settings.maxPerOrder}
+                onChange={(e) => setSettings({ ...settings, maxPerOrder: Number(e.target.value.replace(/\D/g, "")) || 0 })}
+                className="rounded-xl"
+              />
+              <p className="text-[10px] text-muted-foreground">۰ یعنی بدون سقف</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label>حداقل مبلغ سفارش واجد شرایط (تومان)</Label>
+              <Input
+                dir="ltr"
+                value={settings.minOrderTotal}
+                onChange={(e) => setSettings({ ...settings, minOrderTotal: Number(e.target.value.replace(/\D/g, "")) || 0 })}
+                className="rounded-xl"
+              />
+              <p className="text-[10px] text-muted-foreground">۰ یعنی همهٔ سفارش‌ها واجد شرایط</p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* ---- دسته‌های بدون کش‌بک ---- */}
+      <Card className="gap-0 rounded-2xl">
+        <CardHeader className="border-b py-4">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <UtensilsCrossed className="h-5 w-5 text-primary" />
+            دسته‌های بدون کش‌بک
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-4">
+          <p className="mb-3 text-[11px] leading-5 text-muted-foreground">
+            اقلام دسته‌های انتخاب‌شده از مبنای محاسبهٔ کش‌بک حذف می‌شوند (مثلاً نوشیدنی‌ها یا دسرهای سود کم).
+            دسته‌های دیگر مشمول کش‌بک می‌مانند.
+          </p>
+          {cats === null ? (
+            <Skeleton className="h-28 rounded-2xl" />
+          ) : cats.length === 0 ? (
+            <div className="rounded-xl border-2 border-dashed border-muted-foreground/25 px-4 py-5 text-center text-xs font-bold text-muted-foreground">
+              هنوز دسته‌ای در منو ثبت نشده است
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+              {cats.map((c) => {
+                const on = settings.excludedCategoryIds.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => toggleCategory(c.id)}
+                    aria-pressed={on}
+                    title={on ? "اقلام این دسته کش‌بک نمی‌گیرند" : "اقلام این دسته کش‌بک می‌گیرند"}
+                    className={`flex min-h-14 items-center gap-2 rounded-xl border-2 p-2.5 text-right transition-all active:scale-[0.98] ${
+                      on
+                        ? "border-rose-500/50 bg-rose-500/10"
+                        : "border-border bg-card hover:border-primary/40"
+                    }`}
+                  >
+                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${on ? "bg-rose-500/15 text-rose-600 dark:text-rose-400" : "bg-muted text-muted-foreground"}`}>
+                      <XCircle className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-extrabold">{c.name}</span>
+                      <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                        {on ? "بدون کش‌بک" : "مشمول کش‌بک"} • {toPersianDigits(c.itemsCount)} قلم
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ---- کیف پول ---- */}
+      <Card className="gap-0 rounded-2xl">
+        <CardHeader className="border-b py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Wallet className="h-5 w-5 text-primary" />
+              کیف پول مشتری
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold text-muted-foreground">
+                {settings.walletEnabled ? "پرداخت از کیف پول فعال" : "فقط انباشت (بدون خرج)"}
+              </span>
+              <Switch
+                checked={settings.walletEnabled}
+                onCheckedChange={(v) => setSettings({ ...settings, walletEnabled: v })}
+                aria-label="فعال‌سازی پرداخت از کیف پول"
+              />
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="p-4">
+          <p className="text-[11px] leading-5 text-muted-foreground">
+            وقتی فعال باشد، مشتری در تسویه (هم سبد خرید و هم فاکتور هوش نخل) می‌تواند موجودی کیف پول را خرج کند — حتی
+            پرداخت کامل سفارش بدون درگاه. اگر کاربری از کیف پولش برای سفارشی خرج کند و پرداخت ناموفق شود یا سفارش لغو
+            شود، مبلغ به‌صورت خودکار و آنی به کیف پولش برمی‌گردد.
+          </p>
+        </CardContent>
+      </Card>
+
+      {/* ---- اطلاع‌رسانی پیامکی ---- */}
+      <Card className="gap-0 rounded-2xl">
+        <CardHeader className="border-b py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Bell className="h-5 w-5 text-primary" />
+              پیامک اطلاع‌رسانی کش‌بک
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold text-muted-foreground">
+                {settings.smsNotify ? "ارسال می‌شود" : "ارسال نمی‌شود"}
+              </span>
+              <Switch
+                checked={settings.smsNotify}
+                onCheckedChange={(v) => setSettings({ ...settings, smsNotify: v })}
+                aria-label="ارسال پیامک کش‌بک"
+              />
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3 p-4">
+          <p className="text-[11px] leading-5 text-muted-foreground">
+            بعد از تعلق هر کش‌بک، اگر سرویس‌دهندهٔ پیامک در تب «پیامک» پیکربندی شده باشد، همین متن برای مشتری ارسال
+            می‌شود. (در حالت توسعه یا بدون سرویس‌دهنده، ارسال واقعی انجام نمی‌شود و در لاگ سرور ثبت می‌گردد.)
+          </p>
+          <div className="space-y-1.5">
+            <Label>متن پیامک کش‌بک</Label>
+            <Textarea
+              value={settings.smsTemplate}
+              onChange={(e) => setSettings({ ...settings, smsTemplate: e.target.value })}
+              rows={4}
+              className="rounded-xl leading-6"
+            />
+            <p className="text-[10px] leading-5 text-muted-foreground">
+              متغیرها: <b className="text-foreground">{"{amount}"}</b> مبلغ کش‌بک • <b className="text-foreground">{"{balance}"}</b> موجودی جدید کیف پول •{" "}
+              <b className="text-foreground">{"{orderNumber}"}</b> شماره سفارش • <b className="text-foreground">{"{restaurant}"}</b> نام رستوران
+            </p>
+          </div>
+          <div className="rounded-xl bg-muted/60 p-3">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-muted-foreground">
+              <MessageSquare className="h-3.5 w-3.5" />
+              پیش‌نمایش پیامک
+            </div>
+            <p dir="rtl" className="whitespace-pre-line rounded-lg border bg-background p-3 text-[12px] leading-6">
+              {previewSms}
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Button onClick={save} disabled={saving} className="w-full rounded-xl font-bold">
+        {saving ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Save className="ml-2 h-4 w-4" />}
+        ذخیره تنظیمات کش‌بک و کیف پول
+      </Button>
+    </div>
+  );
+}
+
 // ==================== Main ====================
 
 export function AdminSettings() {
@@ -1333,7 +1674,7 @@ export function AdminSettings() {
       <div>
         <h1 className="text-xl font-black">تنظیمات سامانه</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          پیکربندی هوش مصنوعی، پنل پیامک، درگاه پرداخت و اطلاعات رستوران
+          پیکربندی هوش مصنوعی، پنل پیامک، درگاه پرداخت، کیف پول و اطلاعات رستوران
         </p>
       </div>
       <Tabs defaultValue="ai" dir="rtl">
@@ -1347,6 +1688,9 @@ export function AdminSettings() {
           <TabsTrigger value="payment" className="gap-1.5 rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
             <CreditCard className="h-4 w-4" /> پرداخت
           </TabsTrigger>
+          <TabsTrigger value="cashback" className="gap-1.5 rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+            <Coins className="h-4 w-4" /> کش‌بک و کیف پول
+          </TabsTrigger>
           <TabsTrigger value="general" className="gap-1.5 rounded-xl px-4 py-2 text-xs font-bold data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
             <Store className="h-4 w-4" /> عمومی
           </TabsTrigger>
@@ -1354,6 +1698,7 @@ export function AdminSettings() {
         <TabsContent value="ai" className="mt-4"><AiSettingsTab /></TabsContent>
         <TabsContent value="sms" className="mt-4"><SmsSettingsTab /></TabsContent>
         <TabsContent value="payment" className="mt-4"><PaymentSettingsTab /></TabsContent>
+        <TabsContent value="cashback" className="mt-4"><CashbackSettingsTab /></TabsContent>
         <TabsContent value="general" className="mt-4"><GeneralSettingsTab /></TabsContent>
       </Tabs>
     </div>
