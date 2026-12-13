@@ -20,6 +20,8 @@ export interface AppUser {
   dietaryPrefs: DietaryPrefs | null;
   /** کد اشتراک دانشجویی ۸ رقمی — فقط پس از تایید احراز هویت دانشجویی مقدار می‌گیرد */
   studentCode: string | null;
+  /** موجودی کیف پول (تومان) — کش‌بک، هدیه و تنظیم مدیریتی */
+  walletBalance: number;
   createdAt: string;
 }
 
@@ -88,6 +90,11 @@ export interface SiteSettings {
   deliveryFee: number;
   minOrderAmount: number;
   freeDeliveryOver: number;
+  /** تخفیف هوش نخل — فقط سفارش‌های چت؛ برای بج تشویقی در UI چت */
+  walletEnabled?: boolean;
+  aiDiscountEnabled: boolean;
+  aiDiscountPercent: number;
+  aiDiscountMinOrder: number;
 }
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
@@ -107,12 +114,17 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   deliveryFee: 35000,
   minOrderAmount: 100000,
   freeDeliveryOver: 500000,
+  aiDiscountEnabled: false,
+  aiDiscountPercent: 5,
+  aiDiscountMinOrder: 0,
 };
 
 interface PaymentSimulation {
   authority: string;
   orderNumber: string;
   total: number;
+  /** مبلغ واقعی درگاه — پس از کسر کیف پول (فال‌بک: total) */
+  payable?: number;
 }
 
 /** A favorite record as returned by /api/favorites (menuItem already flattened) */

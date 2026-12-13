@@ -1,4 +1,5 @@
 "use client";
+import { PaymentBreakdown } from "@/components/site/PaymentBreakdown";
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { api } from "@/lib/client-api";
@@ -71,6 +72,7 @@ interface OrderRow {
 }
 
 interface OrderDetail extends OrderRow {
+  aiDiscount: number; walletSpend: number; cashbackAmount: number;
   paymentCard: string | null;
   taxRate: number;
   customerEmail: string | null;
@@ -398,6 +400,7 @@ export function OrdersManager({ initialFilter }: { initialFilter?: string } = {}
                     <span>جمع سفارش</span>
                     <span>{formatToman(detail.subtotal)}</span>
                   </div>
+                  <PaymentBreakdown order={detail} />
                   {detail.discount > 0 && (
                     <div className="flex justify-between text-emerald-600">
                       <span className="flex items-center gap-1">

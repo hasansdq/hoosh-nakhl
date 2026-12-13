@@ -31,20 +31,25 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
       if (order.paymentStatus !== "PAID" && ["PREPARING", "READY", "DELIVERING", "DELIVERED"].includes(parsed.data.status)) {
         return fail("برای پیشبرد سفارش، ابتدا باید پرداخت تأیید شود", 409);
       }
-      await db.order.update({
-        where: { id },
+      if (order.status === "CANCELED" || order.verifyAuthority ||
+          (parsed.data.status !== "CANCELED" && (order.paymentStatus !== "PAID" || ["PAYMENT_FAILED","PENDING_PAYMENT"].includes(parsed.data.status))))
+        return fail("تغییر وضعیت این سفارش امکان‌پذیر نیست",409);
+      const changed = await db.order.updateMany({
+        where: { id, status: order.status, paymentStatus: order.paymentStatus, verifyAuthority: null },
         data: {
           status: parsed.data.status,
           ...(parsed.data.note !== undefined && { note: parsed.data.note }),
         },
       });
+      if (!changed.count) return fail("وضعیت سفارش تغییر کرده است",409);
       await db.orderStatusLog.create({
         data: { orderId: id, status: parsed.data.status, note: parsed.data.note ?? `به‌روزرسانی توسط مدیر: ${ORDER_STATUS_LABELS[parsed.data.status] ?? parsed.data.status}` },
       });
+
       await logAudit(session.admin.username, "ORDER_STATUS_UPDATED", {
         entity: "order",
         entityId: id,
-        detail: { from: order.status, to: parsed.data.status },
+        detail: { from: order.status, to: parsed.data.status, walletSpend: order.walletSpend, cashback: order.cashbackAmount },
         ip: getClientIp(req),
       });
       // real-time push to all connected admin panels
@@ -119,6 +124,10 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         taxAmount: order.taxAmount,
         discount: order.discount,
         couponCode: order.couponCode,
+        source: order.source,
+        walletSpend: order.walletSpend,
+        aiDiscount: order.aiDiscount,
+        cashbackAmount: order.cashbackAmount,
         total: order.total,
         createdAt: order.createdAt.toISOString(),
         baranFactorNumber: order.baranFactorNumber,

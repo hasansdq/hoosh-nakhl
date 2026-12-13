@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
         total: order.total,
         subtotal: order.subtotal,
         deliveryFee: order.deliveryFee,
-        discount: order.discount,
+        discount: order.discount, aiDiscount: order.aiDiscount,
         taxAmount: order.taxAmount,
         createdAt: order.createdAt.toISOString(),
         updatedAt: order.updatedAt.toISOString(),
@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
         statusLogs: order.statusLogs.map((l) => ({
           status: l.status,
           label: ORDER_STATUS_LABELS[l.status] ?? l.status,
-          note: l.note,
+          note: null, // internal notes and payment references are private
           createdAt: l.createdAt.toISOString(),
         })),
       },

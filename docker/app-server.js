@@ -317,6 +317,22 @@ async function bootstrap() {
 
   httpServer.keepAliveTimeout = 65_000; // > Apache's 60s to avoid 502 races
   httpServer.headersTimeout = 66_000;
+  // One bounded, non-overlapping pass. No child processes or public network hops.
+  let settling = false;
+  setInterval(async () => {
+    if (shuttingDown || settling || !process.env.ADMIN_NOTIFY_KEY) return;
+    settling = true;
+    try {
+      const result = await fetch(`http://127.0.0.1:${PORT}/api/payment/callback`, {
+        method: "POST", headers: { "x-notify-key": NOTIFY_KEY },
+        signal: AbortSignal.timeout(45000), redirect: "error",
+      });
+      if (!result.ok) throw new Error();
+      const summary = await result.json();
+      if (summary.expired || summary.checked || summary.credits) console.info("[settlement]", summary);
+    } catch { console.warn("[settlement] maintenance pass failed"); }
+    finally { settling = false; }
+  }, 60000).unref();
   httpServer.listen(PORT, HOSTNAME, () => {
     console.log(`[server] Nakhl production server listening on http://${HOSTNAME}:${PORT}`);
     console.log("[server] realtime: socket.io at /api/ws · push: POST /emit (x-notify-key)");

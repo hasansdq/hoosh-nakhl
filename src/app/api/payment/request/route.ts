@@ -1,13 +1,15 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { ok, fail, requireUser, logAudit } from "@/lib/api";
-import { getSettings, type PaymentSettings, type GeneralSettings } from "@/lib/settings";
+import { getSettings, type PaymentSettings, type GeneralSettings, type CashbackSettings } from "@/lib/settings";
 import { closedMessage, dinnerOnlyMessage, isDinnerShiftNow, isOpenNow } from "@/lib/hours";
-import { recordPaymentAttempt } from "@/lib/payment/attempts";
-import { zarinpalRequest } from "@/lib/payment/zarinpal";
+import { recordPaymentAttempt, failUnissuedOrder } from "@/lib/payment/attempts";
+import { zarinpalRequest, startPayUrl } from "@/lib/payment/zarinpal";
+import { completeWalletPaidOrder } from "@/lib/payment/wallet-paid";
+import { spendWalletForOrder } from "@/lib/wallet";
 import { getPublicOrigin } from "@/lib/public-url";
-import { parseDraft, computePricing } from "@/lib/chat/engine";
-import { notifyChatPaymentPending } from "@/lib/chat/payment-chat";
+import { parseDraft, computePricing, computeAiDiscount } from "@/lib/chat/engine";
+import { notifyChatPaymentFailed, notifyChatPaymentPending } from "@/lib/chat/payment-chat";
 import { checkCoupon } from "@/lib/coupons";
 import { rateLimit } from "@/lib/auth";
 
@@ -16,6 +18,7 @@ function genOrderNumber(): string {
 }
 
 export async function POST(req: NextRequest) {
+  let creating: string | undefined;
   try {
     const user = await requireUser();
     if (!user) return fail("ابتدا وارد شوید", 401);
@@ -34,6 +37,8 @@ export async function POST(req: NextRequest) {
       address?: string;
       note?: string;
       retry?: boolean; // re-request payment for the session's existing unpaid order
+      checkoutKey?: string; expectedTotal?: number; expectedWallet?: number; orderNumber?: string;
+      useWallet?: boolean; // spend from the wallet balance toward this order
     };
 
     // find active chat session
@@ -59,10 +64,50 @@ export async function POST(req: NextRequest) {
       }
 
       const paymentSettings0 = await getSettings<PaymentSettings>("payment");
+      if (body.orderNumber !== retryOrder.orderNumber || retryOrder.verifyAuthority)
+        return fail("وضعیت سفارش تغییر کرده یا در حال بررسی است. سفارش‌ها را به‌روز کنید.", 409);
+      const held = retryOrder.walletSpend;
+      if (retryOrder.paymentStatus === "PENDING" && retryOrder.paymentAuthority) {
+        const authority = retryOrder.paymentAuthority;
+        const previous = await db.paymentAttempt.findUnique({ where: { authority } });
+        if (previous && (previous.amountToman !== retryOrder.total - held || previous.orderId !== retryOrder.id))
+          return fail("پرداخت نیاز به بررسی پشتیبانی دارد",409);
+        if (body.expectedWallet !== held || body.expectedTotal !== retryOrder.total)
+          return fail("یک پرداخت باز دارید. ابتدا همان پرداخت را تکمیل یا لغو کنید.",409);
+        const simulated = authority.startsWith("SIM-");
+        return ok({ orderId: retryOrder.id, orderNumber: retryOrder.orderNumber, total: retryOrder.total,
+          walletSpend: held, payable: retryOrder.total-held, simulated, authority,
+          paymentUrl: simulated ? undefined : startPayUrl({ ...paymentSettings0, sandbox: previous?.sandbox ?? paymentSettings0.sandbox }, authority) });
+      }
+      if (retryOrder.paymentStatus !== "FAILED" || held)
+        return fail("پرداخت هنوز در حال پردازش است",409);
+      const cashback0 = await getSettings<CashbackSettings>("cashback");
+      const retryWalletSpend = body.useWallet === true && cashback0.walletEnabled
+        ? Math.min(user.walletBalance, retryOrder.total) : 0;
+      if (body.expectedWallet !== retryWalletSpend || body.expectedTotal !== retryOrder.total)
+        return fail("مبلغ یا اعتبار تغییر کرده است. صفحه را به‌روز کنید.",409);
+      const claimed = await db.order.updateMany({
+        where: { id: retryOrder.id, userId: user.id, status: "PAYMENT_FAILED", paymentStatus: "FAILED",
+          walletSpend: 0, verifyAuthority: null, user: { walletBalance: { gte: retryWalletSpend } } },
+        data: { paymentAuthority: null, status: "PENDING_PAYMENT", paymentStatus: "PENDING", paymentError: null,
+          walletSpend: retryWalletSpend, walletHoldUntil: new Date(Date.now()+30*60_000) },
+      });
+      if (!claimed.count) return fail("وضعیت پرداخت تغییر کرد",409);
+      creating = retryOrder.id;
       const callbackUrl0 =
         paymentSettings0.callbackUrl || `${getPublicOrigin(req)}/api/payment/callback`;
+      // کیف پولِ خرج‌شدهٔ این سفارش از قبل کنار گذاشته شده — مبلغ درگاه فقط باقی‌مانده است
+      const payable0 = Math.max(0, retryOrder.total - retryWalletSpend);
+      if (payable0 === 0) {
+        const walletPaid = await completeWalletPaidOrder(retryOrder.id);
+        if (walletPaid) {
+          return ok({ orderId: retryOrder.id, orderNumber: retryOrder.orderNumber, total: retryOrder.total, walletSpend: retryWalletSpend, walletPaid: true });
+        }
+        await failUnissuedOrder(retryOrder.id);
+        return fail("نهایی‌سازی سفارش ناموفق بود؛ دوباره تلاش کنید", 500);
+      }
       const payResult0 = await zarinpalRequest(paymentSettings0, {
-        amountToman: retryOrder.total,
+        amountToman: payable0,
         callbackUrl: callbackUrl0,
         description: `${paymentSettings0.description} — پرداخت مجدد سفارش ${retryOrder.orderNumber}`,
         mobile: user.phone,
@@ -70,20 +115,18 @@ export async function POST(req: NextRequest) {
       });
 
       if (!payResult0.success || !payResult0.authority) {
-        await db.order.updateMany({
-          where: { id: retryOrder.id, paymentStatus: { not: "PAID" }, paymentAuthority: retryOrder.paymentAuthority },
-          data: { status: "PAYMENT_FAILED", paymentStatus: "FAILED", paymentError: payResult0.message ?? "خطای ایجاد تراکنش" },
-        });
+        await failUnissuedOrder(retryOrder.id);
         return fail(`خطا در اتصال به درگاه پرداخت: ${payResult0.message ?? "نامشخص"}`, 502);
       }
 
-      await recordPaymentAttempt(retryOrder.id, payResult0.authority, paymentSettings0);
+      await recordPaymentAttempt(retryOrder.id, payResult0.authority, paymentSettings0, payable0, retryWalletSpend);
+      creating = undefined;
       await db.orderStatusLog.create({
         data: { orderId: retryOrder.id, status: "PENDING_PAYMENT", note: "درخواست پرداخت مجدد از هوش نخل" },
       });
       // chat: keep the unpaid tracking card (retry + edit options) fresh
       await notifyChatPaymentPending({
-        ...retryOrder,
+        ...retryOrder, status: "PENDING_PAYMENT", paymentStatus: "PENDING", paymentError: null, walletSpend: retryWalletSpend,
         items: retryOrder.items.map((i) => ({ name: i.name, quantity: i.quantity })),
         statusLogs: [{ status: "PENDING_PAYMENT", createdAt: new Date() }],
       });
@@ -92,6 +135,8 @@ export async function POST(req: NextRequest) {
         orderId: retryOrder.id,
         orderNumber: retryOrder.orderNumber,
         total: retryOrder.total,
+        payable: payable0,
+        walletSpend: retryWalletSpend,
         authority: payResult0.authority,
         simulated: !!payResult0.simulated,
         paymentUrl: payResult0.paymentUrl ?? undefined,
@@ -148,6 +193,7 @@ export async function POST(req: NextRequest) {
 
     const general = await getSettings<GeneralSettings>("general");
     const paymentSettings = await getSettings<PaymentSettings>("payment");
+    const cashbackSettings = await getSettings<CashbackSettings>("cashback");
 
     // recompute with authoritative data
     const authoritativeDraft = {
@@ -170,11 +216,31 @@ export async function POST(req: NextRequest) {
       appliedCouponCode = couponCheck.coupon?.code ?? null;
     }
 
-    const pricing = computePricing(authoritativeDraft, general, discount);
+    // ---- تخفیف هوش نخل: فقط سفارش‌های ثبت‌شده از گفتگو (این مسیر) — سبد دستی مشمول نیست ----
+    const subtotalAfterCoupon = items.reduce((s, i) => s + i.lineTotal, 0) - discount;
+    const aiDiscount = computeAiDiscount(general, Math.max(0, subtotalAfterCoupon), "AI");
+
+    const pricing = computePricing(authoritativeDraft, general, discount, aiDiscount);
 
     if (general.minOrderAmount > 0 && pricing.subtotal < general.minOrderAmount) {
       return fail(`حداقل مبلغ سفارش ${general.minOrderAmount.toLocaleString("en-US")} تومان است`);
     }
+
+    // ---- کیف پول: انتخابی و اتمیک — حداکثر تا سقف موجودی و مبلغ قابل پرداخت ----
+    const walletUser = await db.user.findUnique({ where: { id: user.id }, select: { walletBalance: true } });
+    const wantsWallet = body.useWallet === true && cashbackSettings.walletEnabled;
+    const walletSpend = wantsWallet
+      ? Math.max(0, Math.min(walletUser?.walletBalance ?? 0, pricing.total))
+      : 0;
+
+    if ((body.useWallet === true && !cashbackSettings.walletEnabled) ||
+        (body.expectedTotal !== undefined && body.expectedTotal !== pricing.total) ||
+        (body.expectedWallet !== undefined && body.expectedWallet !== walletSpend))
+      return fail("مبلغ سفارش یا موجودی تغییر کرده است. فاکتور را به‌روز و دوباره تأیید کنید.", 409);
+    const checkoutKey = typeof body.checkoutKey === "string" && /^[a-f0-9-]{36}$/i.test(body.checkoutKey)
+      ? user.id + ":" + body.checkoutKey : null;
+    if (checkoutKey && await db.order.findUnique({ where: { checkoutKey }, select: { id: true } }))
+      return fail("این درخواست قبلاً ثبت شده است. وضعیت را در سفارش‌ها بررسی کنید.", 409);
 
     // create order
     // D1 (local Miniflare + Cloudflare) has no interactive transactions, and
@@ -183,7 +249,8 @@ export async function POST(req: NextRequest) {
     // partial failure (cascades items + status logs).
     const order = await db.order.create({
       data: {
-        orderNumber: genOrderNumber(),
+        orderNumber: genOrderNumber(), checkoutKey,
+        walletHoldUntil: new Date(Date.now()+30*60_000),
         userId: user.id,
         type: draft.deliveryMethod,
         status: "PENDING_PAYMENT",
@@ -201,6 +268,10 @@ export async function POST(req: NextRequest) {
         couponCode: appliedCouponCode,
         total: pricing.total,
         paymentStatus: "PENDING",
+        source: "AI", // این مسیر = ثبت سفارش از گفتگوی هوش نخل
+        aiDiscount: pricing.aiDiscount,
+        // walletSpend عمداً اینجا SET نمی‌شود — تنها نویسندهٔ آن spendWalletForOrder
+        // است (claim اتمیک) تا دوبار‌نویسی و دوبار-خرج ممکن نباشد
       },
     });
     try {
@@ -226,15 +297,61 @@ export async function POST(req: NextRequest) {
       await db.order.delete({ where: { id: order.id } }).catch(() => {});
       throw e;
     }
+
+    // خرج اتمیک از کیف پول — گارد موجودی داخل خود statement است؛ اگر رقابت
+    // هم‌زمان موجودی را کم کرده باشد، وضعیت ناموفق ثبت می‌شود
+    if (walletSpend > 0) {
+      const spend = await spendWalletForOrder(user.id, order.id, walletSpend);
+      if (!spend.ok) {
+        await failUnissuedOrder(order.id);
+        return fail("موجودی کیف پول شما همین الان تغییر کرد — لطفاً دوباره تلاش کنید", 409, { orderId: order.id });
+      }
+    }
+
+    creating = order.id;
+    // Only the unchanged draft may be issued; concurrent tabs cannot spend it twice.
+    const linked = await db.chatSession.updateMany({
+      where: { id: session.id, draft: session.draft, status: "ACTIVE", userId: user.id },
+      data: { stage: "TRACKING", orderId: order.id, draft: JSON.stringify({ items: [] }) },
+    });
+
+    if (!linked.count) {
+      await failUnissuedOrder(order.id);
+      return fail("سبد گفتگو تغییر کرده است. آخرین فاکتور را بررسی کنید.",409);
+    }
+    // کل مبلغ از کیف پول تامین شده — نهایی‌سازی بدون درگاه
+    const payable = pricing.total - walletSpend;
+    if (payable <= 0) {
+      const walletPaid = await completeWalletPaidOrder(order.id);
+      if (!walletPaid) {
+        await failUnissuedOrder(order.id);
+        return fail("نهایی‌سازی سفارش ناموفق بود؛ دوباره تلاش کنید", 500);
+      }
+      await logAudit(user.id, "PAYMENT_REQUESTED", {
+        entity: "order",
+        entityId: order.id,
+        detail: {
+          orderNumber: order.orderNumber,
+          total: order.total,
+          walletPaid: true,
+          walletSpend,
+          coupon: appliedCouponCode,
+          aiDiscount: pricing.aiDiscount,
+          source: "ai",
+        },
+      });
+      return ok({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        total: order.total,
+        walletPaid: true,
+        walletSpend,
+      });
+    }
+
     const orderWithItems = await db.order.findUniqueOrThrow({
       where: { id: order.id },
       include: { items: true },
-    });
-
-    // update session → TRACKING + clear draft
-    await db.chatSession.update({
-      where: { id: session.id },
-      data: { stage: "TRACKING", orderId: order.id, draft: JSON.stringify({ items: [] }) },
     });
 
     // request payment — the callback MUST point at the public origin the
@@ -244,8 +361,10 @@ export async function POST(req: NextRequest) {
       paymentSettings.callbackUrl ||
       `${getPublicOrigin(req)}/api/payment/callback`;
 
+    // درگاه فقط «باقی‌مانده بعد از کیف پول» را می‌گیرد — مبلغ PaymentAttempt همان
+    // مبلغ واقعی درگاه است تا تطبیق verify در callback درست کار کند
     const payResult = await zarinpalRequest(paymentSettings, {
-      amountToman: order.total,
+      amountToman: payable,
       callbackUrl,
       description: `${paymentSettings.description} — سفارش ${order.orderNumber}`,
       mobile: user.phone,
@@ -253,14 +372,14 @@ export async function POST(req: NextRequest) {
     });
 
     if (!payResult.success || !payResult.authority) {
-      await db.order.update({
-        where: { id: order.id },
-        data: { status: "PAYMENT_FAILED", paymentStatus: "FAILED", paymentError: payResult.message ?? "خطای ایجاد تراکنش" },
-      });
+      await failUnissuedOrder(order.id);
+      const failed = await db.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true, statusLogs: true } });
+      if (failed.status === "PAYMENT_FAILED") await notifyChatPaymentFailed(failed);
       return fail(`خطا در اتصال به درگاه پرداخت: ${payResult.message ?? "نامشخص"}`, 502, { orderId: order.id, orderNumber: order.orderNumber });
     }
 
-    await recordPaymentAttempt(order.id, payResult.authority, paymentSettings);
+    await recordPaymentAttempt(order.id, payResult.authority, paymentSettings, payable, walletSpend);
+    creating = undefined;
 
     // chat: "در انتظار پرداخت" card right after the invoice — if the gateway is
     // abandoned, this is what the customer sees on return (with retry + edit)
@@ -273,18 +392,30 @@ export async function POST(req: NextRequest) {
     await logAudit(user.id, "PAYMENT_REQUESTED", {
       entity: "order",
       entityId: order.id,
-      detail: { orderNumber: order.orderNumber, total: order.total, simulated: payResult.simulated, coupon: appliedCouponCode },
+      detail: {
+        orderNumber: order.orderNumber,
+        total: order.total,
+        payable,
+        walletSpend,
+        simulated: payResult.simulated,
+        coupon: appliedCouponCode,
+        aiDiscount: pricing.aiDiscount,
+        source: "ai",
+      },
     });
 
     return ok({
       orderId: order.id,
       orderNumber: order.orderNumber,
       total: order.total,
+      payable,
+      walletSpend,
       authority: payResult.authority,
       simulated: !!payResult.simulated,
       paymentUrl: payResult.paymentUrl ?? undefined,
     });
   } catch (e) {
+    if (creating) await failUnissuedOrder(creating).catch(() => console.error("[payment] cleanup pending"));
     console.error("payment request error:", e);
     return fail("خطای داخلی در ایجاد پرداخت", 500);
   }

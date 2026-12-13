@@ -33,6 +33,7 @@ import {
   Bot,
   BadgePercent,
   Moon,
+  Wallet,
 } from "lucide-react";
 
 // ============ types ============
@@ -58,6 +59,9 @@ interface CartPreviewData {
   freeDeliveryEligible: boolean;
   minOrderAmount: number;
   belowMinOrder: boolean;
+  /** موجودی کیف پول کاربر — برای سوییچ «استفاده از کیف پول» در تسویه */
+  walletBalance?: number;
+  walletEnabled?: boolean;
 }
 
 interface CartCheckoutResult {
@@ -67,6 +71,9 @@ interface CartCheckoutResult {
   authority: string;
   simulated: boolean;
   paymentUrl?: string;
+  walletPaid?: boolean;
+  walletSpend?: number;
+  payable?: number;
 }
 
 interface SavedAddress {
@@ -183,7 +190,13 @@ export function CartView() {
   };
 
   // ---- checkout ----
+  const checkoutId = useRef("");
   const [checkingOut, setCheckingOut] = useState(false);
+  // ---- کیف پول: سوییچ خرج‌کردن موجودی در همین تسویه ----
+  const [useWallet, setUseWallet] = useState(false);
+  const walletUsable = !!(user && preview?.walletEnabled && (preview.walletBalance ?? 0) > 0);
+  const walletApplied = useWallet && walletUsable ? Math.min(preview!.walletBalance!, preview!.total) : 0;
+  const payableAfterWallet = walletUsable ? Math.max(0, (preview?.total ?? 0) - walletApplied) : (preview?.total ?? 0);
 
   const addressTooShort = deliveryMethod === "DELIVERY" && address.trim().length < 10;
   const payDisabled =
@@ -214,17 +227,24 @@ export function CartView() {
       toast.error("برای ارسال با پیک، لطفاً آدرس کامل را وارد کنید");
       return;
     }
+    if (!preview) return;
+    checkoutId.current ||= crypto.randomUUID();
     setCheckingOut(true);
     const res = await api<CartCheckoutResult>("/api/cart/checkout", {
-      body: { ...previewRequest },
+      body: { ...previewRequest, checkoutKey: checkoutId.current, expectedTotal: preview.total, expectedWallet: walletApplied, useWallet: useWallet && walletUsable },
     });
     setCheckingOut(false);
 
     if (!res.success) {
+      if (res.orderId) checkoutId.current = "";
+      void useAppStore.getState().refreshUser();
+      void fetchPreview(previewRequest, requestKey);
       toast.error(res.error ?? "خطا در ثبت سفارش");
       return;
     }
 
+    void useAppStore.getState().refreshUser();
+    checkoutId.current = "";
     // اگر بخشی از این سبد از «هوش نخل» آینه شده بود، درفت چت را هم سرور-سمت
     // خالی می‌کنیم تا فاکتور چتِ همان اقلام دوباره قابل پرداخت نباشد (ضد سفارش تکراری)
     const cartSnapshot = useCartStore.getState();
@@ -232,9 +252,17 @@ export function CartView() {
     const mirroredPaid = cartSnapshot.chatItemIds.filter((id) => paidIds.has(id));
 
     clearCart(); // order created → empty the cart
+    setUseWallet(false);
 
     if (mirroredPaid.length > 0) {
       void api("/api/chat/draft", { body: { op: "CLEAR" } }).catch(() => null);
+    }
+
+    // پرداخت کامل از کیف پول — بدون درگاه؛ سفارش همین حالا نهایی است
+    if (res.walletPaid) {
+      void useAppStore.getState().refreshUser();
+      useAppStore.getState().setPaymentResult({ status: "success", orderNumber: res.orderNumber });
+      return;
     }
 
     if (res.simulated) {
@@ -242,6 +270,7 @@ export function CartView() {
         authority: res.authority,
         orderNumber: res.orderNumber,
         total: res.total,
+        payable: res.payable ?? res.total,
       });
     } else if (res.paymentUrl) {
       window.location.assign(res.paymentUrl);
@@ -650,10 +679,56 @@ export function CartView() {
                           </span>
                           <span>{formatToman(preview.taxAmount)}</span>
                         </div>
+
+                        {/* کیف پول — خرج‌کردن موجودی در همین تسویه */}
+                        {walletUsable && (
+                          <div className="mt-1 rounded-xl border border-gold/30 bg-gold/5 p-2.5">
+                            <label className="flex cursor-pointer items-center justify-between gap-2" htmlFor="cart-use-wallet">
+                              <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-bold">
+                                <Wallet className="h-4 w-4 shrink-0 text-gold" />
+                                استفاده از کیف پول
+                                <span className="shrink-0 rounded-full bg-gold/15 px-1.5 py-0.5 text-[10px] font-bold text-gold-foreground">
+                                  {formatToman(preview.walletBalance!)}
+                                </span>
+                              </span>
+                              <input
+                                id="cart-use-wallet"
+                                type="checkbox"
+                                className="sr-only"
+                                checked={useWallet}
+                                onChange={(e) => setUseWallet(e.target.checked)}
+                              />
+                              {/* سوییچ سفارشی چک‌باکس */}
+                              <span
+                                aria-hidden
+                                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${useWallet ? "bg-gold" : "bg-muted-foreground/30"}`}
+                              >
+                                <span
+                                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${useWallet ? "right-0.5" : "right-[calc(100%-1.375rem)]"}`}
+                                />
+                              </span>
+                            </label>
+                            {useWallet && (
+                              <div className="mt-2 space-y-1 border-t border-gold/20 pt-2 text-[12px]">
+                                <div className="flex items-center justify-between font-bold text-gold-foreground">
+                                  <span>کسر از کیف پول</span>
+                                  <span dir="ltr">−{formatToman(walletApplied)}</span>
+                                </div>
+                                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                                  <span>پرداخت از درگاه {payableAfterWallet === 0 ? "لازم نیست" : ""}</span>
+                                  <span className="font-black text-primary">
+                                    {payableAfterWallet === 0 ? "پرداخت کامل از کیف پول 🎉" : formatToman(payableAfterWallet)}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         <Separator className="my-2" />
                         <div className="flex items-center justify-between text-lg font-black text-primary">
                           <span>مبلغ قابل پرداخت</span>
-                          <span>{formatToman(preview.total)}</span>
+                          <span>{formatToman(payableAfterWallet)}</span>
                         </div>
                         {preview.belowMinOrder && (
                           <div className="mt-2 flex items-center gap-1.5 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-amber-700 dark:text-amber-400" role="alert">
@@ -697,7 +772,9 @@ export function CartView() {
                             ? "سفارش‌گیری در ساعات کاری فعال است"
                             : hasShiftBlocked
                               ? "اقلام شیفت شب — در سرویس شام سفارش دهید"
-                              : `پرداخت و ثبت سفارش (${formatToman(preview.total)})`}
+                              : payableAfterWallet === 0 && walletUsable && useWallet
+                                ? `پرداخت کامل از کیف پول (${formatToman(preview.total)})`
+                                : `پرداخت و ثبت سفارش (${formatToman(payableAfterWallet > 0 && useWallet ? payableAfterWallet : preview.total)})`}
                         </Button>
                         <p className="mt-2 flex items-center justify-center gap-1 text-center text-[11px] text-muted-foreground">
                           {preview.couponCode && preview.couponValid ? (

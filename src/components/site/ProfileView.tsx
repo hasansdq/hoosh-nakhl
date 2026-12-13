@@ -36,6 +36,11 @@ import {
   Flame,
   Sparkles,
   GraduationCap,
+  Wallet,
+  ArrowUpRight,
+  ArrowDownLeft,
+  Coins,
+  ShoppingBag,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatPhone, formatJalali, toPersianDigits, formatToman } from "@/lib/fa";
@@ -99,7 +104,6 @@ export function ProfileView() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- async data fetching
     if (user) loadAddresses();
   }, [user]);
-
   const uploadAvatar = async (file: File) => {
     setUploading(true);
     setUploadProgress(0);
@@ -370,6 +374,9 @@ export function ProfileView() {
           )}
         </CardContent>
       </Card>
+
+      {/* wallet (کیف پول و کش‌بک) */}
+      <WalletCard />
 
       {/* student subscription (اشتراک دانشجویی) */}
       <StudentSubscription />
@@ -703,5 +710,172 @@ function FavoriteRow({
         </div>
       </div>
     </div>
+  );
+}
+
+// ============ Wallet (کیف پول و کش‌بک) ============
+
+interface WalletTx {
+  id: string;
+  type: string;
+  typeLabel: string;
+  amount: number;
+  balanceAfter: number;
+  orderId: string | null;
+  orderNumber: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+const WALLET_TX_ICONS: Record<string, React.ElementType> = {
+  CASHBACK: Coins,
+  SPEND: ShoppingBag,
+  REFUND: ArrowUpRight,
+  ADMIN_ADJUST: Wallet,
+  CASHBACK_REVERSE: ArrowDownLeft,
+};
+
+/** کارت کیف پول کاربر — موجودی + گردش کش‌بک/پرداخت‌ها + توضیح سیستم کش‌بک */
+function WalletCard() {
+  const [data, setData] = useState<{
+    balance: number;
+    cashbackActive: boolean;
+    cashbackPercent: number;
+    walletEnabled: boolean; reserved: number; minimum: number; cap: number; excluded: string;
+    transactions: WalletTx[];
+  } | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+
+  const load = async () => {
+    setLoadError(false);
+    const res = await api<{
+      balance: number;
+      cashbackActive: boolean;
+      cashbackPercent: number;
+      walletEnabled: boolean; reserved: number; minimum: number; cap: number; excluded: string;
+      transactions: WalletTx[];
+    }>("/api/profile/wallet");
+    if (res.success) setData(res);
+    else setLoadError(true);
+  };
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- async data fetching
+    load();
+  }, []);
+
+  if (loadError) return <Button variant="outline" onClick={load}>دریافت موجودی ناموفق بود؛ تلاش دوباره</Button>;
+  if (data === null) {
+    return (
+      <Card className="mb-6 rounded-2xl">
+        <CardContent className="p-6">
+          <div className="h-28 animate-pulse rounded-xl bg-muted/60" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const txs = showAll ? data.transactions : data.transactions.slice(0, 5);
+
+  return (
+    <Card className="mb-6 overflow-hidden rounded-2xl p-0">
+      {/* هدر کیف پول — گرادیان طلایی-سبز نخل */}
+      <div className="relative bg-gradient-to-l from-gold to-primary px-5 py-5 text-white">
+        <div className="palm-pattern absolute inset-0 opacity-15" aria-hidden />
+        <div className="relative flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/20 backdrop-blur">
+              <Wallet className="h-6 w-6" />
+            </span>
+            <div>
+              <div className="text-sm font-extrabold">کیف پول نخل</div>
+              <div className="mt-0.5 text-[11px] text-white/85">
+                {data.cashbackActive
+                  ? `${toPersianDigits(data.cashbackPercent)}٪ کش‌بک روی اقلام مشمول پس از تخفیف`
+                  : "اعتبار هدیه و جبران تخفیفها اینجا جمع می‌شود"}
+              </div>
+            </div>
+          </div>
+          <div className="text-left">
+            <div className="text-2xl font-black tabular-nums">{formatToman(data.balance)}</div>
+            <div className="mt-0.5 text-[10px] text-white/85">موجودی فعلی</div>
+          </div>
+        </div>
+      </div>
+
+      <CardContent className="p-4">
+        {data.reserved > 0 && <p className="mb-2 text-sm">اعتبار رزروشده برای پرداخت‌های باز: {formatToman(data.reserved)} (جدا از موجودی قابل استفاده)</p>}
+        {!data.walletEnabled && <p>خرج اعتبار فعلاً غیرفعال است.</p>}
+        {data.cashbackActive && <div className="mb-3 text-xs leading-6">
+          {data.minimum > 0 && <p>حداقل مبلغ سفارش: {formatToman(data.minimum)}</p>}
+          {data.cap > 0 && <p>سقف کش‌بک هر سفارش: {formatToman(data.cap)}</p>}
+          {data.excluded && <p>دسته‌های بدون کش‌بک: {data.excluded}</p>}
+          <p>هزینهٔ پیک و مالیات مشمول کش‌بک نیستند.</p>
+        </div>}
+        {data.walletEnabled && data.balance > 0 && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-[11px] leading-5 text-muted-foreground">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span>
+              موقع ثبت سفارش (سبد خرید یا فاکتور هوش نخل) می‌توانید موجودی کیف پول را خرج کنید — حتی پرداخت کامل سفارش بدون درگاه.
+            </span>
+          </div>
+        )}
+
+        {/* گردش کیف پول */}
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-extrabold text-muted-foreground">
+            <Coins className="h-4 w-4 text-primary" />
+            گردش کیف پول
+          </div>
+          {data.transactions.length > 5 && (
+            <Button variant="ghost" size="sm" className="h-7 rounded-lg px-2 text-[11px] font-bold" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? "نمایش کمتر" : `همهٔ ${toPersianDigits(data.transactions.length)} تراکنش`}
+            </Button>
+          )}
+        </div>
+
+        {data.transactions.length === 0 ? (
+          <div className="rounded-xl border-2 border-dashed border-muted-foreground/20 px-4 py-5 text-center text-xs leading-5 text-muted-foreground">
+            هنوز تراکنشی ثبت نشده است
+            {data.cashbackActive && " — با اولین سفارش واجد شرایط، کش‌بک شما همین‌جا نمایش داده می‌شود 🌴"}
+          </div>
+        ) : (
+          <div className="max-h-72 space-y-1.5 overflow-y-auto pl-1">
+            {txs.map((t) => {
+              const credit = t.amount > 0;
+              const Icon = WALLET_TX_ICONS[t.type] ?? Wallet;
+              return (
+                <div key={t.id} className="flex items-center gap-2.5 rounded-xl bg-muted/50 px-3 py-2.5">
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${credit ? "bg-emerald-500/15 text-emerald-600" : "bg-rose-500/10 text-rose-600"}`}>
+                    <Icon className="h-4.5 w-4.5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold">
+                      {t.typeLabel}
+                      {t.orderNumber && (
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
+                          {t.orderNumber}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-muted-foreground">
+                      {formatJalali(t.createdAt, true)}
+                      {t.note ? ` — ${t.note}` : ""}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-left">
+                    <div className={`text-sm font-black tabular-nums ${credit ? "text-emerald-600" : "text-rose-600"}`} dir="ltr">
+                      {credit ? "+" : "−"}{formatToman(Math.abs(t.amount))}
+                    </div>
+                    <div className="mt-0.5 text-[9px] text-muted-foreground">موجودی: {formatToman(t.balanceAfter)}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

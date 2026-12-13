@@ -54,11 +54,13 @@ const STRUCTURAL_CHANGES = {
   // columns the upgrade ADDS, per table (checked for existence only):
   addedColumns: {
     Category: ["dinnerOnly"],
-    Order: ["customerPhone", "customerName"],
-    User: ["studentCode"],
+    User: ["studentCode", "walletBalance"],
     Coupon: ["studentOnly"],
     // 0010: private student-card pointer on verification rows (nullable)
     StudentVerification: ["cardUploadId"],
+    // 0011: wallet & cashback — order origin + financial columns (all defaulted)
+    Order: ["customerPhone", "customerName", "source", "walletSpend", "aiDiscount", "cashbackAmount", "verifyAuthority", "verifyStarted", "cashbackPending", "checkoutKey", "walletHoldUntil"],
+    PaymentAttempt: ["walletPart"],
   },
 };
 
@@ -270,6 +272,30 @@ async function main() {
       const present = cols.every((c) => now2.includes(c));
       report.push(`${present ? "✓" : "✗"} ستون‌های جدید ${t} (${cols.join(", ")}): ${present ? "اضافه شدند" : "یافت نشدند!"}`);
       if (!present) failures++;
+    }
+
+    // Exercise the same trigger engine as production, inside a rolled-back
+    // transaction on the disposable upgrade fixture (never the data volume).
+    const money = await verify.transaction("write");
+    try {
+      await money.execute(`INSERT INTO WalletTransaction(id,userId,type,amount,balanceAfter,adminUsername)
+        VALUES('wallet-test','u2','ADMIN_ADJUST',30000,30000,'test')`);
+      await money.execute(`UPDATE "Order" SET status='PENDING_PAYMENT',walletSpend=30000,
+        walletHoldUntil=CURRENT_TIMESTAMP WHERE id='o2'`);
+      const checkBalance = async expected => {
+        const row = (await money.execute("SELECT walletBalance FROM User WHERE id='u2'")).rows[0];
+        if (Number(row.walletBalance) !== expected) throw new Error("wallet balance mismatch");
+      };
+      await checkBalance(0);
+      for (let n=0; n<2; n++) await money.execute(`UPDATE "Order" SET paymentStatus='FAILED',
+        status='PAYMENT_FAILED' WHERE id='o2'`);
+      await checkBalance(30000);
+      const refunds = await money.execute("SELECT count(*) AS n FROM WalletTransaction WHERE type='REFUND'");
+      if (Number(refunds.rows[0].n) !== 1) throw new Error("refund must be exactly once");
+      report.push("✓ wallet: debit + duplicate failure = one refund");
+    } finally {
+      await money.rollback();
+      money.close();
     }
 
     const fk = await verify.execute("PRAGMA foreign_key_check");

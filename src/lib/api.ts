@@ -49,7 +49,7 @@ export function publicUser(user: {
   id: string; phone: string; firstName: string | null; lastName: string | null;
   nationalId: string | null; email: string | null; birthDate: Date | null;
   gender: string | null; avatarUrl: string | null; dietaryPrefs: string | null; createdAt: Date;
-  studentCode?: string | null;
+  studentCode?: string | null; walletBalance?: number | null;
 }) {
   return {
     id: user.id,
@@ -63,6 +63,7 @@ export function publicUser(user: {
     avatarUrl: user.avatarUrl,
     dietaryPrefs: safeParseDietaryPrefs(user.dietaryPrefs),
     studentCode: user.studentCode ?? null,
+    walletBalance: user.walletBalance ?? 0,
     createdAt: user.createdAt.toISOString(),
   };
 }

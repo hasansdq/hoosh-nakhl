@@ -1,4 +1,5 @@
 "use client";
+import { PaymentBreakdown } from "@/components/site/PaymentBreakdown";
 
 import { useState, useEffect, useRef, useMemo } from "react";
 import type { RealtimeSocket } from "@/lib/realtime";
@@ -65,6 +66,7 @@ interface OrderRow {
   subtotal: number;
   deliveryFee: number;
   discount: number;
+  aiDiscount: number; walletSpend: number; cashbackAmount: number;
   couponCode: string | null;
   taxAmount: number;
   total: number;
@@ -137,6 +139,7 @@ function PrintInvoice({ order, customerName }: { order: OrderRow; customerName?:
         </table>
         <div className="mt-3 space-y-1 text-xs">
           <div className="flex justify-between"><span>جمع سفارش</span><span>{formatToman(order.subtotal)}</span></div>
+          <PaymentBreakdown order={order} />
           {order.discount > 0 && (
             <div className="flex justify-between">
               <span>تخفیف {order.couponCode ? `(کد ${order.couponCode})` : ""}</span>
@@ -431,6 +434,10 @@ export function OrdersView() {
         type: order.type,
         subtotal: order.subtotal,
         discount: order.discount,
+        aiDiscount: order.aiDiscount,
+        walletSpend: order.status === "CANCELED" ? 0 : order.walletSpend,
+        paid: order.paymentStatus === "PAID",
+        cashbackAmount: order.status === "CANCELED" ? 0 : order.cashbackAmount,
         couponCode: order.couponCode,
         deliveryFee: order.deliveryFee,
         taxAmount: order.taxAmount,
@@ -649,7 +656,8 @@ export function OrdersView() {
                     <span>جمع سفارش</span>
                     <span>{formatToman(order.subtotal)}</span>
                   </div>
-                  {order.discount > 0 && (
+                  <PaymentBreakdown order={order} />
+          {order.discount > 0 && (
                     <div className="flex justify-between text-primary">
                       <span className="flex items-center gap-1">
                         <Ticket className="h-3.5 w-3.5" />

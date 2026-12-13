@@ -128,7 +128,7 @@ export async function zarinpalVerify(
     });
     const body = (await res.json().catch(() => ({}))) as {
       data?: { code?: number; ref_id?: number; card_pan?: string; message?: string } | null;
-      errors?: { message?: string } | unknown[] | null;
+      errors?: { code?: number; message?: string } | unknown[] | null;
     };
     const code = body.data?.code;
     // 100 = verified, 101 = already verified (success)
@@ -145,7 +145,7 @@ export async function zarinpalVerify(
       (body.errors && !Array.isArray(body.errors) && (body.errors as { message?: string }).message) ||
       body.data?.message ||
       `تأیید پرداخت ناموفق (کد ${code ?? "نامشخص"})`;
-    return { success: false, code, message: errMsg };
+    return { success: false, code: code ?? (Array.isArray(body.errors) ? undefined : body.errors?.code), message: errMsg };
   } catch (e) {
     return {
       success: false,

@@ -49,6 +49,8 @@ model User {
   baranCustomerId Int?
   /// کد اشتراک دانشجویی ۸ رقمی منحصربه‌فرد — پس از تایید احراز هویت دانشجویی توسط مدیر صادر می‌شود
   studentCode String? @unique
+  /// موجودی کیف پول (تومان) — شارژ از طریق کش‌بک سفارش‌ها و تنظیم مدیریتی؛ قابل خرج در تسویه
+  walletBalance Int      @default(0)
   lastLoginAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -60,6 +62,32 @@ model User {
   reviews      Review[]
   favorites    Favorite[]
   studentVerifications StudentVerification[]
+  walletTransactions  WalletTransaction[]
+}
+
+// ============ Wallet (کیف پول و کش‌بک) ============
+
+/// دفتر تراکنش‌های کیف پول — هر تغییری در موجودی کاربر دقیقاً یک ردیف می‌سازد
+/// تا گردش مالی کاملاً قابل ممیزی باشد. amount علامت‌دار است:
+/// مثبت = شارژ (کش‌بک/بازگشت/تنظیم مثبت)، منفی = کسر (خرج/تنظیم منفی).
+/// orderId عمداً بدون FK است — حذف جبرانی سفارشِ در حال ثبت نباید تراکنش مالی را قفل کند.
+model WalletTransaction {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// CASHBACK | SPEND | REFUND | ADMIN_ADJUST | CASHBACK_REVERSE
+  type          String
+  amount        Int
+  /// موجودی کیف پول بلافاصله پس از اعمال این تراکنش
+  balanceAfter  Int
+  orderId       String?
+  note          String?
+  /// نام کاربری مدیر — فقط برای تراکنش‌های مدیریتی (ADMIN_ADJUST / CASHBACK_REVERSE)
+  adminUsername String?
+  createdAt     DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([orderId])
 }
 
 // ============ Student Verification (اشتراک دانشجویی) ============
@@ -234,6 +262,23 @@ model Order {
   paymentCard     String?
   paymentError    String?
   paidAt          DateTime?
+  /// منشأ ثبت سفارش: AI = از گفتگوی هوش نخل، CART = سبد خرید دستی سایت
+  /// (تخفیف هوش فقط روی سفارش‌های AI اعمال می‌شود)
+  source          String   @default("CART") // CART | AI
+  /// مبلغی که از کیف پول کاربر در همین سفارش خرج شده (تومان)
+  walletHoldUntil DateTime?
+  verifyAuthority String?
+  verifyStarted   DateTime?
+  cashbackPending Boolean @default(false)
+  checkoutKey String? @unique
+  @@index([walletHoldUntil])
+  @@index([verifyStarted])
+  @@index([cashbackPending])
+  walletSpend     Int      @default(0)
+  /// تخفیف ویژهٔ «هوش نخل» که فقط به سفارش‌های ثبت‌شده از چت تعلق می‌گیرد
+  aiDiscount      Int      @default(0)
+  /// کش‌بک اعطاشده این سفارش پس از پرداخت موفق (تومان)
+  cashbackAmount  Int      @default(0)
   /// شماره فاکتور عددی برای نرم‌افزار باران (هنگام دریافت سفارش تخصیص می‌یابد)
   baranFactorNumber Int?
   /// زمان تأیید دریافت سفارش توسط باران (ClearOrders) — مبنای عدم ارسال مجدد
@@ -467,6 +512,7 @@ model PaymentAttempt {
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
   merchantId String
   sandbox Boolean @default(false)
+  walletPart Int?
   amountToman Int
   createdAt DateTime @default(now())
   @@index([orderId])

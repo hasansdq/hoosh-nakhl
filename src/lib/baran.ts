@@ -735,13 +735,14 @@ export async function handleGetOrders(req: NextRequest): Promise<NextResponse> {
           ProductDiscount: 0, // تخفیف سطری روی سایت نداریم
           DiscountCode: o.couponCode ?? "",
           DiscountAmount: o.discount,
-          TotalDiscountAmount: 0, // تخفیف فاکتور جدا از کد تخفیف نداریم
+          TotalDiscountAmount: o.aiDiscount ?? 0, // تخفیف فاکتور، جدا از کوپن
           SendAmount: o.deliveryFee,
-          CustomerClubAmount: 0, // کیف پول روی سایت فعال نیست
+          CustomerClubAmount: paid ? (o.walletSpend ?? 0) : 0,
           FinalAmount: o.total,
           Comment: noteParts.join(" — "),
           PaymentCode: paid ? 1 : 0,
-          PaymentTitle: paid ? "پرداخت آنلاین (زرین‌پال)" : "پرداخت در محل",
+          PaymentTitle: !paid ? "پرداخت در محل" : !o.walletSpend ? "پرداخت آنلاین (زرین‌پال)"
+            : o.walletSpend === o.total ? "کیف پول" : "کیف پول و زرین‌پال",
           CustomerId: o.user.baranCustomerId!,
           CustomerName: fullName || "مشتری سایت نخل",
           CustomerPhone: toBaranPhone(phone),

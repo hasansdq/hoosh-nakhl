@@ -29,9 +29,10 @@ import {
   Package,
   ChevronLeft,
   ArrowRight,
+  BadgePercent,
 } from "lucide-react";
 import { toast } from "sonner";
-import { toPersianDigits } from "@/lib/fa";
+import { toPersianDigits, formatToman } from "@/lib/fa";
 import { cn } from "@/lib/utils";
 
 export interface ChatMessage {
@@ -95,7 +96,7 @@ function formatTime(iso: string): string {
 }
 
 export function ChatView() {
-  const { user, setAuthOpen, setView, chatRefreshKey } = useAppStore();
+  const { user, setAuthOpen, setView, chatRefreshKey, siteSettings } = useAppStore();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -502,6 +503,22 @@ export function ChatView() {
               <span className="hidden sm:inline">گفتگوی جدید</span>
             </Button>
           </div>
+
+          {/* بج تشویقی تخفیف هوش نخل — فقط وقتی مدیر آن را فعال کرده باشد */}
+          {siteSettings.aiDiscountEnabled && siteSettings.aiDiscountPercent > 0 && (
+            <div
+              className="flex items-center gap-2 border-b border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[11px] font-bold text-emerald-700 sm:px-4 dark:text-emerald-400"
+              role="note"
+            >
+              <BadgePercent className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="min-w-0 leading-5">
+                سفارش از این گفتگو {toPersianDigits(siteSettings.aiDiscountPercent)}٪ تخفیف هوش نخل دارد
+                {siteSettings.aiDiscountMinOrder > 0
+                  ? ` — سبد از ${formatToman(siteSettings.aiDiscountMinOrder)}`
+                  : ""}
+              </span>
+            </div>
+          )}
 
           {/* stage step chips — visible during the order flow; the user can jump back to any step */}
           {orderFlowActive && (

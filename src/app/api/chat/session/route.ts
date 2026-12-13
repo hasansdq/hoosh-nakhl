@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { ORDER_STATUS_LABELS } from "@/lib/chat/engine";
 import { db } from "@/lib/db";
 import { ok, fail, requireUser } from "@/lib/api";
 import { STAGE_LABELS, type ChatStage } from "@/lib/chat/prompts";
@@ -51,6 +52,28 @@ export async function GET(req: NextRequest) {
       take: 150,
     });
 
+    // Refresh the last actionable card from the order, never from a stale chat snapshot.
+    const decoded = messages.map(m => {
+      try { return m.metadata ? JSON.parse(m.metadata) : null; } catch { return null; }
+    });
+    const order = session.orderId ? await db.order.findFirst({
+      where: { id: session.orderId, userId: user.id },
+      select: { orderNumber: true, paymentStatus: true, status: true, paymentError: true, paymentRef: true,
+        walletSpend: true, verifyAuthority: true },
+    }) : null;
+    let active = true;
+    for (let i=decoded.length-1; i>=0; i--) {
+      const t = decoded[i]?.tracking;
+      if (!t || typeof t !== "object") continue;
+      if (!active || !order || t.orderNumber !== order.orderNumber) {
+        t.archived = true;
+        continue;
+      }
+      active = false;
+      Object.assign(t, { status: order.status, statusLabel: ORDER_STATUS_LABELS[order.status] ?? order.status, paymentStatus: order.paymentStatus, paymentError: order.paymentError,
+        paymentRef: order.paymentRef, walletSpend: order.walletSpend, verifying: !!order.verifyAuthority,
+        unpaid: order.status === "PENDING_PAYMENT" && order.paymentStatus === "PENDING" });
+    }
     return ok({
       sessionId: session.id,
       stage: session.stage,
@@ -58,12 +81,12 @@ export async function GET(req: NextRequest) {
       title: session.title,
       orderId: session.orderId,
       draft: session.draft ? JSON.parse(session.draft) : { items: [] },
-      messages: messages.map((m) => ({
+      messages: messages.map((m, i) => ({
         id: m.id,
         role: m.role,
         content: m.content,
         type: m.type,
-        metadata: m.metadata ? JSON.parse(m.metadata) : null,
+        metadata: decoded[i],
         createdAt: m.createdAt.toISOString(),
       })),
     });

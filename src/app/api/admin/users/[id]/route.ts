@@ -73,14 +73,14 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         id: true, phone: true, firstName: true, lastName: true,
         nationalId: true, email: true, birthDate: true, gender: true,
         avatarUrl: true, role: true, status: true, note: true,
-        studentCode: true,
+        studentCode: true, walletBalance: true,
         baranCustomerId: true, lastLoginAt: true, createdAt: true, updatedAt: true,
       },
     });
     if (!user) return fail("کاربر یافت نشد", 404);
 
     // ---- order aggregates (single pass over the user's orders) ----
-    const [orderRows, addresses, reviewRows, favCount, chatCount, reviewStats, studentVerification] = await Promise.all([
+    const [orderRows, addresses, reviewRows, favCount, chatCount, reviewStats, studentVerification, walletTxs] = await Promise.all([
       db.order.findMany({
         where: { userId: id },
         orderBy: { createdAt: "desc" },
@@ -108,6 +108,13 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         where: { userId: id },
         orderBy: { createdAt: "desc" },
       }).catch(() => null),
+      // آخرین تراکنش‌های کیف پول برای نمایش در پروندهٔ کاربر
+      db.walletTransaction.findMany({
+        where: { userId: id },
+        orderBy: { createdAt: "desc" },
+        take: 15,
+        select: { id: true, type: true, amount: true, balanceAfter: true, orderId: true, note: true, adminUsername: true, createdAt: true },
+      }).catch(() => []),
     ]);
 
     const paid = orderRows.filter((o) => o.paymentStatus === "PAID");
@@ -131,6 +138,20 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         note: user.note,
         baranCustomerId: user.baranCustomerId,
         studentCode: user.studentCode,
+        walletBalance: user.walletBalance,
+        wallet: {
+          balance: user.walletBalance,
+          transactions: walletTxs.map((t) => ({
+            id: t.id,
+            type: t.type,
+            amount: t.amount,
+            balanceAfter: t.balanceAfter,
+            orderId: t.orderId,
+            note: t.note,
+            adminUsername: t.adminUsername,
+            createdAt: t.createdAt.toISOString(),
+          })),
+        },
         studentVerification: studentVerification
           ? {
               status: studentVerification.status,

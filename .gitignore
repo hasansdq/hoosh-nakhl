@@ -73,6 +73,8 @@ agent-browser-artifacts/
 /src/generated/
 # runtime junk
 .zscripts/dev.pid
+# runtime upload store (user uploads, snapshot zips, reference PDFs) — never commit
+/upload/
 # local SQLite files (legacy dev DB path — app runtime uses the D1 binding)
 /db/
 # per-service logs
@@ -84,3 +86,4 @@ agent-browser-artifacts/
 # Internal work notes and QA screenshots
 /worklog.md
 .zscripts/qa-*.png
+.zscripts/

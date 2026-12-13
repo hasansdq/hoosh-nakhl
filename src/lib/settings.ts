@@ -75,6 +75,31 @@ export interface GeneralSettings {
   instagram: string;
   telegram: string;
   aboutText: string;
+  /** تخفیف هوش نخل — فقط سفارش‌هایی که از گفتگوی هوش نخل ثبت شوند (نه سبد دستی) */
+  aiDiscountEnabled: boolean;
+  /** درصد تخفیف هوش نخل (۰..۵۰) */
+  aiDiscountPercent: number;
+  /** حداقل مبلغ سبد (تومان) برای تعلق تخفیف هوش — ۰ = بدون شرط */
+  aiDiscountMinOrder: number;
+}
+
+export interface CashbackSettings {
+  /** کلید اصلی کش‌بک — تا زمان فعال‌شدن، هیچ سفارشی کش‌بک نمی‌گیرد */
+  enabled: boolean;
+  /** درصد کش‌بک از مبنای واجد شرایط (۰..۵۰) */
+  percent: number;
+  /** دسته‌های بدون کش‌بک — اقلام این دسته‌ها از مبنای محاسبه حذف می‌شوند */
+  excludedCategoryIds: string[];
+  /** حداقل مبلغ قابل پرداخت سفارش برای واجد شدن (تومان) — ۰ = بدون شرط */
+  minOrderTotal: number;
+  /** سقف کش‌بک هر سفارش (تومان) — ۰ = نامحدود */
+  maxPerOrder: number;
+  /** پرداخت از کیف پول در تسویه فعال باشد؟ */
+  walletEnabled: boolean;
+  /** پس از تعلق کش‌بک، پیامک اطلاع‌رسانی برای مشتری ارسال شود؟ */
+  smsNotify: boolean;
+  /** متن پیامک کش‌بک — متغیرها: {amount} {balance} {orderNumber} {restaurant} */
+  smsTemplate: string;
 }
 
 export interface BaranSettings {
@@ -159,6 +184,21 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   telegram: "nakhl_restaurant",
   aboutText:
     "رستوران نخل رفسنجان با بیش از یک دهه تجربه در ارائه غذاهای اصیل ایرانی، اکنون با هوش مصنوعی «هوش نخل» تجربه سفارش‌دهی جدیدی را به شما هدیه می‌دهد. مثل حضوری سفارش بدهید، اما از هر جای شهر!",
+  aiDiscountEnabled: false,
+  aiDiscountPercent: 5,
+  aiDiscountMinOrder: 0,
+};
+
+export const DEFAULT_CASHBACK_SETTINGS: CashbackSettings = {
+  enabled: false,
+  percent: 3,
+  excludedCategoryIds: [],
+  minOrderTotal: 0,
+  maxPerOrder: 0,
+  walletEnabled: true,
+  smsNotify: true,
+  smsTemplate:
+    "{restaurant}\nکش‌بک سفارش {orderNumber} به مبلغ {amount} تومان به کیف پول شما اضافه شد.\nموجودی فعلی کیف پول: {balance} تومان",
 };
 
 export const DEFAULT_BARAN_SETTINGS: BaranSettings = {
@@ -173,9 +213,9 @@ export const DEFAULT_BARAN_SETTINGS: BaranSettings = {
 
 // ============ Manager ============
 
-export type SettingsGroup = "ai" | "sms" | "payment" | "general" | "baran";
+export type SettingsGroup = "ai" | "sms" | "payment" | "general" | "baran" | "cashback";
 
-type AnySettings = AISettings | SMSSettings | PaymentSettings | GeneralSettings | BaranSettings;
+type AnySettings = AISettings | SMSSettings | PaymentSettings | GeneralSettings | BaranSettings | CashbackSettings;
 
 const DEFAULT_SETTINGS: Record<SettingsGroup, AnySettings> = {
   ai: DEFAULT_AI_SETTINGS,
@@ -183,6 +223,7 @@ const DEFAULT_SETTINGS: Record<SettingsGroup, AnySettings> = {
   payment: DEFAULT_PAYMENT_SETTINGS,
   general: DEFAULT_GENERAL_SETTINGS,
   baran: DEFAULT_BARAN_SETTINGS,
+  cashback: DEFAULT_CASHBACK_SETTINGS,
 };
 
 interface SettingsCache {

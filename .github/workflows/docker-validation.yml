@@ -22,6 +22,8 @@ jobs:
         run: timeout 45s node tests/business-regressions.mjs
       - name: Verify timer and safe update failure handling
         run: python3 tests/update-progress.py
+      - name: Wallet concurrency and rollback
+        run: python3 tests/wallet-integrity.py
       - name: Build production image
         run: docker build -t nakhl-validation .
       - name: Verify cached TypeScript checking rejects errors

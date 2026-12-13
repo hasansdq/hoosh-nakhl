@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { ok, fail, requireUser, logAudit } from "@/lib/api";
+import { grantOrderCashback } from "@/lib/wallet";
 import { notifyAdmins, notifyCustomer } from "@/lib/notify";
 import { notifyChatPaymentSuccess, notifyChatPaymentFailed } from "@/lib/chat/payment-chat";
 
@@ -53,9 +54,9 @@ export async function POST(req: NextRequest) {
     if (body.success) {
       const fakeRef = Math.floor(10_000_000 + Math.random() * 89_999_999);
       const updated = await db.order.update({
-        where: { id: order.id },
+        where: { id: order.id, paymentStatus: "PENDING", status: "PENDING_PAYMENT", paymentAuthority: body.authority, verifyAuthority: null },
         data: {
-          status: "PAID",
+          status: "PAID", cashbackPending: true, walletHoldUntil: null,
           paymentStatus: "PAID",
           paymentRef: String(fakeRef),
           paymentCard: "6037-99**-****-1234",
@@ -83,6 +84,8 @@ export async function POST(req: NextRequest) {
           data: { usedCount: { increment: 1 } },
         }).catch(() => null);
       }
+      // کش‌بک این سفارش (در صورت فعال بودن) — پس از ثبت موفق شبیه‌سازی
+      await grantOrderCashback(order.id);
       // real-time push to admin panel
       await notifyAdmins("order:new-paid", {
         orderNumber: order.orderNumber,
@@ -115,7 +118,7 @@ export async function POST(req: NextRequest) {
     }
 
     const failed = await db.order.update({
-      where: { id: order.id },
+      where: { id: order.id, paymentStatus: "PENDING", status: "PENDING_PAYMENT", paymentAuthority: body.authority, verifyAuthority: null },
       data: {
         status: "PAYMENT_FAILED",
         paymentStatus: "FAILED",
@@ -126,6 +129,7 @@ export async function POST(req: NextRequest) {
     await db.orderStatusLog.create({
       data: { orderId: order.id, status: "PAYMENT_FAILED", note: "پرداخت آزمایشی ناموفق" },
     });
+    // مبلغ کیف پولِ خرج‌شده بلافاصله برمی‌گردد
     await notifyChatPaymentFailed({
       ...failed,
       items: failed.items.map((i) => ({ name: i.name, quantity: i.quantity })),
